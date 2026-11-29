@@ -1019,12 +1019,10 @@ def control_tower_body():
     if view == CT_VIEWS[0]:
         st.markdown("**NAV per unit** · change vs previous business day")
         nav_board(day)
-    st.markdown('<div style="height:14px"></div>', unsafe_allow_html=True)
-    view = st.segmented_control("View", CT_VIEWS, default=CT_VIEWS[0], key="ct_view", label_visibility="collapsed") or CT_VIEWS[0]
-    st.markdown('<div style="height:6px"></div>', unsafe_allow_html=True)
-    st.markdown("**Control matrix** &nbsp; " + chip("OK", "#15803d") + " " + chip("Resolved / ready", "#1d4ed8") + " "
+        st.markdown('<div style="height:14px"></div>', unsafe_allow_html=True)
+        st.markdown("**Control matrix** &nbsp; " + chip("OK", "#15803d") + " " + chip("Resolved / ready", "#1d4ed8") + " "
                     + chip("Review", "#b45309") + " " + chip("Critical", "#b91c1c"), unsafe_allow_html=True)
-    st.plotly_chart(control_matrix(day, exc), use_container_width=True, config={"displayModeBar": False})
+        st.plotly_chart(control_matrix(day, exc), use_container_width=True, config={"displayModeBar": False})
 
     # ---- 2. NAV checks: expected-NAV control, trend, administrator reconciliation
     elif view == CT_VIEWS[1]:
