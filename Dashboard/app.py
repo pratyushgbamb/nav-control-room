@@ -1627,17 +1627,30 @@ def page_executive():
                             f'differs from the official AMFI NAV by <b>{td.mean():.1f} bps on average</b> over {td.notna().sum()} days.</div>',
                             unsafe_allow_html=True)
 
-# ---------------------------------------------------------------------------- Ask the Desk (read-only assistant)
+# ---------------------------------------------------------------------------- Ask the Desk v2 (internal data + optional web)
+OFFICIAL_DOMAINS = ("sebi.gov.in", "amfiindia.com", "nseindia.com", "bseindia.com", "rbi.org.in", "incometax.gov.in",
+                    "gov.in", "nic.in", "utimf.com")
+ESTABLISHED_DOMAINS = ("reuters.com", "bloomberg.com", "economictimes.indiatimes.com", "livemint.com", "business-standard.com",
+                       "moneycontrol.com", "thehindubusinessline.com", "financialexpress.com", "cnbctv18.com")
+REL_COLOR = {"HIGH": "#16a34a", "MEDIUM": "#d97706", "LOW": "#dc2626"}
+TAGS = {"[Internal data]": "🟢 **Internal data** ·", "[Web]": "🌐 **Web** ·", "[General knowledge]": "⚪ **General knowledge** ·"}
+ASSIST_DISCLAIMER = ("Informational only; not investment advice. Web content is third-party and unverified: confirm it at the "
+                     "original source. The assistant cannot take actions; decisions are made only through maker-checker review.")
 ASSIST_SYSTEM = """You are the NAV desk assistant inside the NAV Control Room dashboard of an Indian mutual fund house.
-Answer ONLY from the DATA snapshot supplied in the conversation. If the answer is not in the data, say so plainly.
-You are read-only: you cannot approve, override, confirm prices or release NAVs. When an action is needed, say which
-dashboard page to use (Review Cases, Second Approval, Publish NAV, Control Tower).
-Write for a busy operations professional: short, specific, plain business language, no rule codes. Quote fund IDs,
-case IDs, NAVs in rupees (4 decimals) and moves in basis points or percent as given. Never give investment advice.
-The AI recommendations in the data are advisory; people make every decision through maker-checker review."""
-
-SUGGESTED_QUESTIONS = ["Summarise today for the head of operations", "Why is any fund blocked or not yet published?",
-                       "What needs my action right now?", "Which issues are critical, and what did the AI conclude?"]
+You may use two kinds of information:
+1. INTERNAL DATA: the JSON data pack from the NAV Control Room Sheet. It is the book of record. For anything about our
+   funds, NAVs, issues, approvals or releases, use ONLY this data and never contradict it.
+2. WEB, only when a search tool is available: public facts such as regulations, market news or company announcements.
+Start every paragraph with exactly one tag: [Internal data], [Web] or [General knowledge].
+Use [General knowledge] only when neither the data pack nor a web result supports the statement, and keep it short.
+If something is not available, say so plainly. Never guess a number.
+When searching the web, search only for public facts. Never put fund names, case IDs, NAV figures or people's names
+from the data pack into a search.
+You are read-only: you cannot approve, override, confirm prices or release NAVs; name the dashboard page to use instead.
+Write for a busy operations professional: short, specific, plain business language, no rule codes. Never give investment advice."""
+SUGGESTED_QUESTIONS = ["Summarise today for the head of operations", "What needs my action right now?",
+                       "How has each fund's NAV moved over the last two weeks?",
+                       "What is SEBI's deadline for publishing a scheme's NAV? (needs web)"]
 
 
 def cfg_text(key, default=""):
@@ -1648,103 +1661,217 @@ def cfg_text(key, default=""):
     return str(v.iloc[0]).strip() if len(v) and str(v.iloc[0]).strip() else default
 
 
-def build_chat_context():
+def _rs(v, scale=100, dp=2):
+    x = num(v)
+    return None if x is None else round(x / scale, dp)
+
+
+def build_chat_context(question=""):
     nav, funds, cases = T("NAV_Runs"), T("Funds"), T("Cases")
     names = dict(zip(funds["Fund_ID"], funds["Fund_Name"])) if not funds.empty else {}
     day = nav[nav["Date"] == SEL_DATE] if not nav.empty else nav
-    fund_rows = []
-    for _, r in day.iterrows():
-        nv = num(r.get("NAV_1e4"))
-        fund_rows.append({"fund": r["Fund_ID"], "name": names.get(r["Fund_ID"], ""),
-                          "nav_rs": None if nv is None else round(nv / 10000, 4), "change_bps": num(r.get("NAV_Change_bps")),
-                          "status": FUND_STATUS_PLAIN.get(str(r.get("Fund_Day_Status", "")).upper(), r.get("Fund_Day_Status")),
-                          "vs_expected_bps": num(r.get("Dev_vs_Expected_bps")), "expected_band_bps": num(r.get("Band_bps")),
-                          "admin_break_bps": num(r.get("Admin_Break_bps"))})
-    cday = cases[cases["Date"] == SEL_DATE] if not cases.empty else cases
+    fund_rows = [{"fund": r["Fund_ID"], "name": names.get(r["Fund_ID"], ""), "nav_rs": _rs(r.get("NAV_1e4"), 10000, 4),
+                  "change_bps": num(r.get("NAV_Change_bps")),
+                  "status": FUND_STATUS_PLAIN.get(str(r.get("Fund_Day_Status", "")).upper(), r.get("Fund_Day_Status")),
+                  "vs_expected_bps": num(r.get("Dev_vs_Expected_bps")), "expected_band_bps": num(r.get("Band_bps"))}
+                 for _, r in day.iterrows()]
     ai, rv = ai_rows(), T("Reviews")
     rmap = {str(r["Review_ID"]): r for r in rv.to_dict("records")} if not rv.empty else {}
-    case_rows = []
-    for _, c in cday.iterrows():
+
+    def case_row(c, full):
         a = ai.get(str(c.get("Latest_AI_Call_ID")), {})
-        m = rmap.get(str(c.get("Pending_Review_ID", "")), {})
-        case_rows.append({"case": c["Case_ID"], "kind": "release" if str(c.get("Case_Type")) == "RELEASE" else "issue",
-                          "issue": plain_rule(c.get("Root_Rule_ID")), "severity": "critical" if str(c.get("Max_Severity")) == "HARD" else "warning",
-                          "status": CASE_STATUS_PLAIN.get(str(c.get("Status")), c.get("Status")), "funds": c.get("Fund_IDs"),
-                          "security": c.get("Security_ID"), "est_impact_bps": num(c.get("Est_NAV_Impact_bps")),
-                          "ai_view": plain_label(a.get("Classification")), "ai_confidence": num(a.get("Confidence")),
-                          "ai_rationale": str(a.get("Rationale", ""))[:300],
-                          "pending_proposal": ({"maker": who(m.get("Reviewer_Email")), "decision": m.get("Decision")} if m else None)})
-    rel = T("Release_Log")
-    rels = [{"fund": r["Fund_ID"], "decision": r.get("Decision"), "nav_rs": (num(r.get("NAV_1e4_Released")) or 0) / 10000 or None,
-             "checker": who(r.get("Approved_By")), "at": r.get("Approved_At")}
-            for _, r in rel[rel["Date"] == SEL_DATE].iterrows()] if not rel.empty else []
-    ev = events()
-    rf = T("RealFund_NAV")
-    rf_last = rf.sort_values("Date").iloc[-1][["Date", "Official_NAV", "Shadow_NAV", "Tracking_Diff_bps", "Status"]].to_dict() if not rf.empty else None
-    u = me()
-    return {"environment": ENV.get("label", env_key), "nav_date": SEL_DATE, "now_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M"),
+        row = {"case": c["Case_ID"], "date": c.get("Date"), "kind": "release" if str(c.get("Case_Type")) == "RELEASE" else "issue",
+               "issue": plain_rule(c.get("Root_Rule_ID")), "severity": "critical" if str(c.get("Max_Severity")) == "HARD" else "warning",
+               "status": CASE_STATUS_PLAIN.get(str(c.get("Status")), c.get("Status")), "funds": c.get("Fund_IDs"),
+               "security": c.get("Security_ID"), "ai_view": plain_label(a.get("Classification"))}
+        if full:
+            m = rmap.get(str(c.get("Pending_Review_ID", "")), {})
+            row.update({"est_impact_bps": num(c.get("Est_NAV_Impact_bps")), "ai_confidence": num(a.get("Confidence")),
+                        "ai_rationale": str(a.get("Rationale", ""))[:300],
+                        "pending_proposal": ({"maker": who(m.get("Reviewer_Email")), "decision": m.get("Decision")} if m else None)})
+        return row
+
+    cday = cases[cases["Date"] == SEL_DATE] if not cases.empty else cases
+    exc_all = cases[cases["Case_Type"] == "EXCEPTION"].sort_values("Date").tail(60) if not cases.empty else cases
+    history = {}
+    if not nav.empty:
+        h = nav[nav["Date"] <= SEL_DATE].copy()
+        h["v"] = numcol(h, "NAV_1e4") / 10000
+        for f, g in h.groupby("Fund_ID"):
+            g = g.sort_values("Date").tail(30)
+            history[f] = [[d, None if pd.isna(v) else round(float(v), 4)] for d, v in zip(g["Date"], g["v"])]
+    lookups, pr, q = {}, T("Prices"), question.upper()
+    if not pr.empty:
+        for s in sorted(set(pr["Security_ID"])):
+            if re.search(r"(?<![A-Z0-9&-])" + re.escape(str(s)) + r"(?![A-Z0-9&-])", q):
+                g = pr[(pr["Security_ID"] == s) & (pr["Date"] <= SEL_DATE)].sort_values("Date").tail(8)
+                lookups[f"prices_{s}"] = [{"date": r["Date"], "A_rs": _rs(r.get("Price_A_Paise")), "B_rs": _rs(r.get("Price_B_Paise")),
+                                           "C_rs": _rs(r.get("Price_C_Paise")), "selected_rs": _rs(r.get("Selected_Price_Paise")),
+                                           "selected_source": r.get("Selected_Source")} for _, r in g.iterrows()]
+    for d in set(re.findall(r"\d{4}-\d{2}-\d{2}", question)):
+        if not nav.empty:
+            lookups[f"navs_{d}"] = [{"fund": r["Fund_ID"], "nav_rs": _rs(r.get("NAV_1e4"), 10000, 4), "status": r.get("Fund_Day_Status")}
+                                    for _, r in nav[nav["Date"] == d].iterrows()]
+        if not cases.empty:
+            lookups[f"cases_{d}"] = [case_row(c, True) for _, c in cases[cases["Date"] == d].iterrows()]
+    rel, rf, ev, cfg, u = T("Release_Log"), T("RealFund_NAV"), events(), T("Config"), me()
+    keys = ["PRICE_VAR_TOL_BPS", "STALE_MOVE_BPS", "FAT_RATIO", "BIG_MOVE_BPS", "MIN_SOURCES", "FEE_TOL_PAISE", "EXP_BAND_K",
+            "MATERIALITY_BPS"]
+    return {"environment": ENV.get("label", env_key), "nav_date": SEL_DATE, "data_read_at_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M"),
             "publication_deadline": "23:00 IST", "user": ({"name": u["name"] or u["email"], "role": role_of(u)} if u else None),
-            "funds": fund_rows, "cases": case_rows, "releases": rels,
-            "recent_activity": ev.head(12).to_dict("records") if not ev.empty else [], "real_fund_latest": rf_last}
+            "funds_today": fund_rows, "cases_today": [case_row(c, True) for _, c in cday.iterrows()],
+            "releases_today": [{"fund": r["Fund_ID"], "decision": r.get("Decision"), "nav_rs": _rs(r.get("NAV_1e4_Released"), 10000, 4),
+                                "checker": who(r.get("Approved_By")), "at": r.get("Approved_At")}
+                               for _, r in rel[rel["Date"] == SEL_DATE].iterrows()] if not rel.empty else [],
+            "issues_all_dates": [case_row(c, False) for _, c in exc_all.iterrows()],
+            "nav_history_last_30_days_rs": history,
+            "control_thresholds": {r["Param_Key"]: r["Value"] for _, r in cfg.iterrows() if r["Param_Key"] in keys} if not cfg.empty else {},
+            "real_fund_check_recent": rf.sort_values("Date").tail(5)[["Date", "Official_NAV", "Shadow_NAV", "Tracking_Diff_bps", "Status"]]
+            .to_dict("records") if not rf.empty else [],
+            "recent_activity": ev.head(10).to_dict("records") if not ev.empty else [], "lookups_for_this_question": lookups}
 
 
-def gemini_chat(history, context):
+def gemini_chat(history, context, use_web):
+    out = {"text": "", "sources": [], "queries": [], "widget": "", "web_requested": use_web, "web_failed": False}
     key = _secret("gemini_api_key")
     model = (_secret("gemini_model") or cfg_text("AI_MODEL")).replace("models/", "").strip()
     if not key or not model:
-        return "⚠️ The assistant is not configured (gemini_api_key / gemini_model missing in Streamlit secrets)."
-    contents = [{"role": "user", "parts": [{"text": "DATA snapshot (JSON):\n" + json.dumps(context, default=str)[:30000]}]},
-                {"role": "model", "parts": [{"text": "Understood. I will answer only from this data."}]}]
+        out["text"] = "⚠️ The assistant is not configured (gemini_api_key / gemini_model missing in Streamlit secrets)."
+        return out
+    contents = [{"role": "user", "parts": [{"text": "INTERNAL DATA pack (JSON):\n" + json.dumps(context, default=str)[:60000]}]},
+                {"role": "model", "parts": [{"text": "[Internal data] Understood."}]}]
     for m in history[-10:]:
         contents.append({"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]})
-    body = {"systemInstruction": {"parts": [{"text": ASSIST_SYSTEM}]}, "contents": contents,
-            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 2048}}
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    for attempt in range(2):
-        try:
-            r = requests.post(url, headers={"x-goog-api-key": key, "Content-Type": "application/json"}, json=body, timeout=60)
-        except Exception as e:  # noqa: BLE001
-            return f"⚠️ The assistant could not be reached ({type(e).__name__})."
-        if r.status_code == 200:
+    last = None
+    for with_web in ([True, False] if use_web else [False]):
+        body = {"systemInstruction": {"parts": [{"text": ASSIST_SYSTEM}]}, "contents": contents,
+                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 2048}}
+        if with_web:
+            body["tools"] = [{"google_search": {}}]
+        for attempt in range(2):
             try:
-                parts = r.json()["candidates"][0]["content"]["parts"]
-                return "".join(p.get("text", "") for p in parts).strip() or "I could not form an answer from today's data."
-            except Exception:  # noqa: BLE001
-                return "⚠️ The assistant returned an unexpected response; please ask again."
-        if r.status_code in (429, 500, 503) and attempt == 0:
-            time.sleep(4)
-            continue
-        return f"⚠️ The assistant is unavailable right now (HTTP {r.status_code}). Please try again shortly."
+                last = requests.post(url, headers={"x-goog-api-key": key, "Content-Type": "application/json"}, json=body, timeout=90)
+            except Exception as e:  # noqa: BLE001
+                out["text"] = f"⚠️ The assistant could not be reached ({type(e).__name__})."
+                return out
+            if last.status_code in (429, 500, 503) and attempt == 0:
+                time.sleep(4)
+                continue
+            break
+        if last.status_code != 200:
+            continue                                   # web call refused: fall back to internal data only
+        try:
+            cand = last.json()["candidates"][0]
+            out["text"] = "".join(p.get("text", "") for p in cand.get("content", {}).get("parts", [])).strip()
+        except Exception:  # noqa: BLE001
+            out["text"] = ""
+        gm = cand.get("groundingMetadata") or {} if out["text"] else {}
+        seen = set()
+        for ch in gm.get("groundingChunks") or []:
+            w = ch.get("web") or {}
+            if w.get("uri") and w["uri"] not in seen and len(out["sources"]) < 8:
+                seen.add(w["uri"])
+                out["sources"].append({"title": w.get("title", ""), "uri": w["uri"]})
+        out["queries"] = gm.get("webSearchQueries") or []
+        out["widget"] = (gm.get("searchEntryPoint") or {}).get("renderedContent", "")
+        out["web_failed"] = use_web and not with_web
+        out["text"] = out["text"] or "I could not form an answer; please rephrase the question."
+        return out
+    out["text"] = f"⚠️ The assistant is unavailable right now (HTTP {last.status_code if last is not None else 'n/a'})."
+    return out
+
+
+def source_tier(src):
+    d = str(src.get("title") or "").lower().strip()
+    if any(d == x or d.endswith("." + x) for x in OFFICIAL_DOMAINS):
+        return "Official", "#16a34a"
+    if any(d == x or d.endswith("." + x) for x in ESTABLISHED_DOMAINS):
+        return "Established media", "#d97706"
+    return "Other", "#64748b"
+
+
+def rate_answer(meta):
+    """Reliability by rule, from where the answer came from (not the model's own claim)."""
+    text, srcs = meta["text"], meta["sources"]
+    tiers = [source_tier(s)[0] for s in srcs]
+    parts = []
+    if "[Internal data]" in text:
+        parts.append(("HIGH", "Internal data: NAV Control Room Sheet (book of record)"))
+    if "[Web]" in text or srcs:
+        if tiers.count("Official") >= 1 or tiers.count("Established media") >= 2:
+            parts.append(("MEDIUM", f"Web: {len(srcs)} source(s), {tiers.count('Official')} official"))
+        else:
+            parts.append(("LOW", f"Web: {len(srcs)} source(s), none official" if srcs else "Web statement without a returned source"))
+    if "[General knowledge]" in text or not parts:
+        parts.append(("LOW", "General knowledge of the AI model: not checked against any source"))
+    level = min((p[0] for p in parts), key=["LOW", "MEDIUM", "HIGH"].index)
+    return level, parts
+
+
+def pretty_answer(text):
+    for k, v in TAGS.items():
+        text = text.replace(k, v)
+    return text
+
+
+def render_meta(meta):
+    if meta["text"].startswith("⚠️"):
+        return
+    level, parts = rate_answer(meta)
+    st.markdown(f'<div class="card">Reliability {chip(level, REL_COLOR[level])} &nbsp; '
+                + " · ".join(f"{chip(lv, REL_COLOR[lv])} {why}" for lv, why in parts) + "</div>", unsafe_allow_html=True)
+    if meta.get("web_failed"):
+        st.caption("Web search was not available for this request; the answer uses internal data only.")
+    if meta["sources"]:
+        with st.expander(f"Web sources ({len(meta['sources'])}) and searches used"):
+            for s in meta["sources"]:
+                tier, col = source_tier(s)
+                st.markdown(f'{chip(tier, col)} <a href="{s["uri"]}" target="_blank">{s["title"] or "source"}</a>', unsafe_allow_html=True)
+            if meta["queries"]:
+                st.caption("Searches run: " + " · ".join(meta["queries"]))
+            if meta.get("widget"):
+                try:
+                    st.html(meta["widget"])
+                except Exception:  # noqa: BLE001
+                    pass
+    st.caption(ASSIST_DISCLAIMER)
 
 
 def page_assistant():
     st.markdown("### 💬 Ask the Desk")
-    st.caption(f"Read-only assistant · answers from {ENV.get('label', env_key)} data for {SEL_DATE or '—'} · "
-               "it cannot approve, change prices or release NAVs.")
     if not _secret("gemini_api_key"):
         st.info("Add `gemini_api_key` (and `gemini_model`) to the Streamlit secrets to enable the assistant.")
         return
+    c1, c2 = st.columns([2, 3])
+    mode = c1.segmented_control("Sources", ["Internal data only", "Internal data + web"], default="Internal data only",
+                                key="ask_mode") or "Internal data only"
+    use_web = mode.endswith("web")
+    c2.caption(f"Internal data: {ENV.get('label', env_key)} · NAV date {SEL_DATE or '—'} · read at {datetime.now(IST):%H:%M} IST. "
+               + ("Web search is ON: public facts only; sources and searches are listed under each answer."
+                  if use_web else "Web search is OFF: answers come only from the NAV Control Room data."))
     key = f"chat_{env_key}_{SEL_DATE}"
     hist = st.session_state.setdefault(key, [])
     prompt = None
-    cols = st.columns(len(SUGGESTED_QUESTIONS))
-    for col, q in zip(cols, SUGGESTED_QUESTIONS):
+    for col, q in zip(st.columns(len(SUGGESTED_QUESTIONS)), SUGGESTED_QUESTIONS):
         if col.button(q, use_container_width=True, key=f"sq_{q}"):
             prompt = q
     for m in hist:
         with st.chat_message(m["role"]):
-            st.markdown(m["content"])
-    typed = st.chat_input("Ask about today's NAVs, issues, approvals or releases…")
-    prompt = typed or prompt
+            st.markdown(pretty_answer(m["content"]))
+            if m.get("meta"):
+                render_meta(m["meta"])
+    prompt = st.chat_input("Ask about NAVs, issues, approvals, prices — or, with web on, public market and regulatory facts…") or prompt
     if prompt:
         hist.append({"role": "user", "content": prompt})
         with st.chat_message("user"):
             st.markdown(prompt)
         with st.chat_message("assistant"):
-            with st.spinner("Reading today's data…"):
-                ans = gemini_chat(hist, build_chat_context())
-            st.markdown(ans)
-        hist.append({"role": "assistant", "content": ans})
+            with st.spinner("Reading the data…" if not use_web else "Reading the data and searching the web…"):
+                meta = gemini_chat(hist, build_chat_context(prompt), use_web)
+            st.markdown(pretty_answer(meta["text"]))
+            render_meta(meta)
+        hist.append({"role": "assistant", "content": meta["text"], "meta": meta})
     if hist and st.button("Clear conversation"):
         st.session_state.pop(key, None)
         st.rerun()
