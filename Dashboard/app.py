@@ -1011,12 +1011,17 @@ def control_tower_body():
            ("Open exceptions", int(open_m.sum()) if not exc.empty else 0, f"{hard_open} HARD · {len(exc)} raised today", "#d97706"),
            ("Awaiting checker", pending, "maker proposals", "#7c3aed")])
 
+    st.markdown('<div style="height:14px"></div>', unsafe_allow_html=True)
     view = st.segmented_control("View", CT_VIEWS, default=CT_VIEWS[0], key="ct_view", label_visibility="collapsed") or CT_VIEWS[0]
+    st.markdown('<div style="height:6px"></div>', unsafe_allow_html=True)
 
     # ---- 1. Overview: NAV per unit + control matrix
     if view == CT_VIEWS[0]:
         st.markdown("**NAV per unit** · change vs previous business day")
         nav_board(day)
+    st.markdown('<div style="height:14px"></div>', unsafe_allow_html=True)
+    view = st.segmented_control("View", CT_VIEWS, default=CT_VIEWS[0], key="ct_view", label_visibility="collapsed") or CT_VIEWS[0]
+    st.markdown('<div style="height:6px"></div>', unsafe_allow_html=True)
         st.markdown("**Control matrix** &nbsp; " + chip("OK", "#15803d") + " " + chip("Resolved / ready", "#1d4ed8") + " "
                     + chip("Review", "#b45309") + " " + chip("Critical", "#b91c1c"), unsafe_allow_html=True)
         st.plotly_chart(control_matrix(day, exc), use_container_width=True, config={"displayModeBar": False})
@@ -1517,6 +1522,43 @@ def page_audit():
     st.dataframe(v, hide_index=True, use_container_width=True, height=560)
     st.download_button("Download as CSV", v.to_csv(index=False).encode(), file_name=f"navcr_audit_{env_key}.csv", mime="text/csv")
 
+def page_holdings():
+    flash()
+    pos, sec, funds = T("Positions"), T("Securities"), T("Funds")
+    p = pos[pos["Date"] == SEL_DATE].copy() if not pos.empty else pos
+    if p.empty:
+        st.info("No holdings for the selected date.")
+        return
+    names = dict(zip(funds["Fund_ID"], funds["Fund_Name"])) if not funds.empty else {}
+    fids = sorted(p["Fund_ID"].unique())
+    f = st.selectbox("Fund", ["All funds"] + fids, format_func=lambda x: x if x == "All funds" else f"{x} · {names.get(x, '')}")
+    if f != "All funds":
+        p = p[p["Fund_ID"] == f]
+    comp = dict(zip(sec["Security_ID"], sec["Company_Name"])) if not sec.empty else {}
+    sect = dict(zip(sec["Security_ID"], sec["Sector"])) if not sec.empty else {}
+    price, prev = numcol(p, "Selected_Price_Paise"), numcol(p, "Prev_Price_Paise")
+    view = pd.DataFrame({"Fund": p["Fund_ID"], "Security": p["Security_ID"], "Company": p["Security_ID"].map(comp),
+                         "Sector": p["Security_ID"].map(sect), "Quantity": numcol(p, "Quantity"), "Price (₹)": price / 100,
+                         "Day change %": (price * numcol(p, "Split_Factor_Today").fillna(1) / prev - 1) * 100,
+                         "Value (₹ cr)": numcol(p, "Market_Value_Paise") / 1e9, "Weight %": numcol(p, "Weight_bps") / 100})
+    view = view.sort_values("Value (₹ cr)", ascending=False).reset_index(drop=True)
+    top = view.iloc[0]
+    tiles([("Holdings", len(view), f"{view['Security'].nunique()} securities", "#3b82f6"),
+           ("Market value", inr(view["Value (₹ cr)"].sum()) + " cr", f"as of {SEL_DATE}", "#16a34a"),
+           ("Largest holding", str(top["Security"]), "—" if pd.isna(top["Weight %"]) else f"{top['Weight %']:.1f}% of {top['Fund']}", "#d97706"),
+           ("Not priced", int(view["Price (₹)"].isna().sum()), "awaiting a confirmed price", "#dc2626")])
+    st.markdown('<div style="height:10px"></div>', unsafe_allow_html=True)
+    c1, c2 = st.columns([6, 4])
+    c1.dataframe(view if f == "All funds" else view.drop(columns=["Fund"]), hide_index=True, use_container_width=True, height=460,
+                 column_config={"Quantity": st.column_config.NumberColumn(format="%d"),
+                                "Price (₹)": st.column_config.NumberColumn(format="%.2f"),
+                                "Day change %": st.column_config.NumberColumn(format="%+.2f"),
+                                "Value (₹ cr)": st.column_config.NumberColumn(format="%.2f"),
+                                "Weight %": st.column_config.ProgressColumn(min_value=0.0, max_value=25.0, format="%.1f")})
+    by = view.groupby("Sector")["Value (₹ cr)"].sum().sort_values(ascending=False)
+    fig = go.Figure(go.Pie(labels=by.index, values=by.values, hole=0.55, textinfo="label+percent", showlegend=False))
+    c2.plotly_chart(style(fig, 460, "Value by sector"), use_container_width=True, config={"displayModeBar": False})
+
 # ---------------------------------------------------------------------------- branding + executive summary
 def brand_header():
     u = me()
@@ -1633,7 +1675,7 @@ OFFICIAL_DOMAINS = ("sebi.gov.in", "amfiindia.com", "nseindia.com", "bseindia.co
 ESTABLISHED_DOMAINS = ("reuters.com", "bloomberg.com", "economictimes.indiatimes.com", "livemint.com", "business-standard.com",
                        "moneycontrol.com", "thehindubusinessline.com", "financialexpress.com", "cnbctv18.com")
 REL_COLOR = {"HIGH": "#16a34a", "MEDIUM": "#d97706", "LOW": "#dc2626"}
-TAGS = {"[Internal data]": "🟢 **Internal data** ·", "[Web]": "🌐 **Web** ·", "[General knowledge]": "⚪ **General knowledge** ·"}
+TAGS = {"[Internal data]": "🟢 **Internal data** ·", "[Web]": "🌐 **Web** ·", "[Market feed]": "📈 **Market feed** ·", "[General knowledge]": "⚪ **General knowledge** ·"}
 ASSIST_DISCLAIMER = ("Informational only; not investment advice. Web content is third-party and unverified: confirm it at the "
                      "original source. The assistant cannot take actions; decisions are made only through maker-checker review.")
 ASSIST_SYSTEM = """You are the NAV desk assistant inside the NAV Control Room dashboard of an Indian mutual fund house.
@@ -1646,7 +1688,13 @@ Use [General knowledge] only when neither the data pack nor a web result support
 If something is not available, say so plainly. Never guess a number.
 When searching the web, search only for public facts. Never put fund names, case IDs, NAV figures or people's names
 from the data pack into a search.
-You are read-only: you cannot approve, override, confirm prices or release NAVs; name the dashboard page to use instead.
+You are read-only: you cannot approve, override, confirm prices or release NAVs. The only dashboard pages are: Executive
+Summary, Control Tower, Review Cases, Second Approval, Publish NAV, Holdings, Fund Performance, Real-Fund Check, Price
+Sources, Audit Trail. Never invent a page name.
+If a figure relates to a security listed in securities_with_open_issues_today, say it is under review and may change.
+MARKET FEED: external_market_quotes holds delayed third-party quotes (Yahoo Finance, NSE and BSE). Use it only for
+questions about current market prices or to compare with our internal price; tag such paragraphs [Market feed] and
+always give the quote date.
 Write for a busy operations professional: short, specific, plain business language, no rule codes. Never give investment advice."""
 SUGGESTED_QUESTIONS = ["Summarise today for the head of operations", "What needs my action right now?",
                        "How has each fund's NAV moved over the last two weeks?",
@@ -1665,8 +1713,23 @@ def _rs(v, scale=100, dp=2):
     x = num(v)
     return None if x is None else round(x / scale, dp)
 
+@st.cache_data(ttl=300, show_spinner=False)
+def market_quote(ticker):
+    """Latest NSE and BSE close from Yahoo Finance (free, delayed, unverified)."""
+    out = {}
+    if not ticker:
+        return out
+    try:
+        import yfinance as yf
+        for label, t in (("NSE", ticker), ("BSE", ticker.replace(".NS", ".BO"))):
+            h = yf.Ticker(t).history(period="5d", auto_adjust=False)
+            if len(h) and not pd.isna(h["Close"].iloc[-1]):
+                out[label] = {"close_rs": round(float(h["Close"].iloc[-1]), 2), "date": h.index[-1].strftime("%Y-%m-%d")}
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
-def build_chat_context(question=""):
+def build_chat_context(question="", use_web=False):
     nav, funds, cases = T("NAV_Runs"), T("Funds"), T("Cases")
     names = dict(zip(funds["Fund_ID"], funds["Fund_Name"])) if not funds.empty else {}
     day = nav[nav["Date"] == SEL_DATE] if not nav.empty else nav
@@ -1714,12 +1777,31 @@ def build_chat_context(question=""):
                                     for _, r in nav[nav["Date"] == d].iterrows()]
         if not cases.empty:
             lookups[f"cases_{d}"] = [case_row(c, True) for _, c in cases[cases["Date"] == d].iterrows()]
+    pos, sec = T("Positions"), T("Securities")
+    holdings = {}
+    if not pos.empty:
+        for f, g in pos[pos["Date"] == SEL_DATE].groupby("Fund_ID"):
+            holdings[f] = [{"security": r["Security_ID"], "quantity": num(r.get("Quantity")), "price_rs": _rs(r.get("Selected_Price_Paise")),
+                            "value_rs_crore": _rs(r.get("Market_Value_Paise"), 1e9, 2), "weight_pct": _rs(r.get("Weight_bps"), 100, 2)}
+                           for _, r in g.iterrows()]
+    open_secs = sorted({str(c["Security_ID"]) for _, c in cday.iterrows()
+                        if str(c.get("Status")) != "CLOSED" and str(c.get("Security_ID")) not in ("ALL", "")}) if not cday.empty else []
+    quotes = {}
+    if use_web and not sec.empty:
+        tick = dict(zip(sec["Security_ID"], sec["Yahoo_Ticker"]))
+        for name in [k[7:] for k in lookups if k.startswith("prices_")][:3]:
+            qd = market_quote(str(tick.get(name, "")))
+            if qd:
+                vals = [v["close_rs"] for v in qd.values()]
+                qd["nse_bse_agree_within_1pct"] = len(vals) == 2 and abs(vals[0] / vals[1] - 1) <= 0.01
+                quotes[name] = qd
     rel, rf, ev, cfg, u = T("Release_Log"), T("RealFund_NAV"), events(), T("Config"), me()
     keys = ["PRICE_VAR_TOL_BPS", "STALE_MOVE_BPS", "FAT_RATIO", "BIG_MOVE_BPS", "MIN_SOURCES", "FEE_TOL_PAISE", "EXP_BAND_K",
             "MATERIALITY_BPS"]
     return {"environment": ENV.get("label", env_key), "nav_date": SEL_DATE, "data_read_at_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M"),
             "publication_deadline": "23:00 IST", "user": ({"name": u["name"] or u["email"], "role": role_of(u)} if u else None),
-            "funds_today": fund_rows, "cases_today": [case_row(c, True) for _, c in cday.iterrows()],
+            "funds_today": fund_rows, "holdings_today": holdings, "securities_with_open_issues_today": open_secs,
+            "external_market_quotes": quotes, "cases_today": [case_row(c, True) for _, c in cday.iterrows()],
             "releases_today": [{"fund": r["Fund_ID"], "decision": r.get("Decision"), "nav_rs": _rs(r.get("NAV_1e4_Released"), 10000, 4),
                                 "checker": who(r.get("Approved_By")), "at": r.get("Approved_At")}
                                for _, r in rel[rel["Date"] == SEL_DATE].iterrows()] if not rel.empty else [],
@@ -1749,17 +1831,19 @@ def gemini_chat(history, context, use_web):
                 "generationConfig": {"temperature": 0.2, "maxOutputTokens": 2048}}
         if with_web:
             body["tools"] = [{"google_search": {}}]
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 last = requests.post(url, headers={"x-goog-api-key": key, "Content-Type": "application/json"}, json=body, timeout=90)
             except Exception as e:  # noqa: BLE001
                 out["text"] = f"⚠️ The assistant could not be reached ({type(e).__name__})."
                 return out
-            if last.status_code in (429, 500, 503) and attempt == 0:
+            if last.status_code in (429, 500, 503) and attempt < 2:
                 time.sleep(4)
                 continue
             break
         if last.status_code != 200:
+            if with_web:
+                out["web_error"] = f"HTTP {last.status_code}: {last.text[:180]}"
             continue                                   # web call refused: fall back to internal data only
         try:
             cand = last.json()["candidates"][0]
@@ -1797,7 +1881,14 @@ def rate_answer(meta):
     tiers = [source_tier(s)[0] for s in srcs]
     parts = []
     if "[Internal data]" in text:
-        parts.append(("HIGH", "Internal data: NAV Control Room Sheet (book of record)"))
+        ur = meta.get("under_review") or []
+        parts.append(("MEDIUM", f"Internal data, but {', '.join(ur)} has an open issue: figure under review") if ur
+                     else ("HIGH", "Internal data: NAV Control Room Sheet (book of record)"))
+    if "[Market feed]" in text:
+        q = meta.get("quotes") or {}
+        ok = bool(q) and all(v.get("nse_bse_agree_within_1pct") for v in q.values())
+        parts.append(("MEDIUM", "Market feed: Yahoo Finance; NSE and BSE quotes agree") if ok
+                     else ("LOW", "Market feed: Yahoo Finance; single quote, or NSE and BSE disagree"))
     if "[Web]" in text or srcs:
         if tiers.count("Official") >= 1 or tiers.count("Established media") >= 2:
             parts.append(("MEDIUM", f"Web: {len(srcs)} source(s), {tiers.count('Official')} official"))
@@ -1807,36 +1898,6 @@ def rate_answer(meta):
         parts.append(("LOW", "General knowledge of the AI model: not checked against any source"))
     level = min((p[0] for p in parts), key=["LOW", "MEDIUM", "HIGH"].index)
     return level, parts
-
-
-def pretty_answer(text):
-    for k, v in TAGS.items():
-        text = text.replace(k, v)
-    return text
-
-
-def render_meta(meta):
-    if meta["text"].startswith("⚠️"):
-        return
-    level, parts = rate_answer(meta)
-    st.markdown(f'<div class="card">Reliability {chip(level, REL_COLOR[level])} &nbsp; '
-                + " · ".join(f"{chip(lv, REL_COLOR[lv])} {why}" for lv, why in parts) + "</div>", unsafe_allow_html=True)
-    if meta.get("web_failed"):
-        st.caption("Web search was not available for this request; the answer uses internal data only.")
-    if meta["sources"]:
-        with st.expander(f"Web sources ({len(meta['sources'])}) and searches used"):
-            for s in meta["sources"]:
-                tier, col = source_tier(s)
-                st.markdown(f'{chip(tier, col)} <a href="{s["uri"]}" target="_blank">{s["title"] or "source"}</a>', unsafe_allow_html=True)
-            if meta["queries"]:
-                st.caption("Searches run: " + " · ".join(meta["queries"]))
-            if meta.get("widget"):
-                try:
-                    st.html(meta["widget"])
-                except Exception:  # noqa: BLE001
-                    pass
-    st.caption(ASSIST_DISCLAIMER)
-
 
 def page_assistant():
     st.markdown("### 💬 Ask the Desk")
@@ -1868,7 +1929,10 @@ def page_assistant():
             st.markdown(prompt)
         with st.chat_message("assistant"):
             with st.spinner("Reading the data…" if not use_web else "Reading the data and searching the web…"):
-                meta = gemini_chat(hist, build_chat_context(prompt), use_web)
+                ctx = build_chat_context(prompt, use_web)
+                meta = gemini_chat(hist, ctx, use_web)
+                meta["under_review"] = [s for s in ctx["securities_with_open_issues_today"] if s in meta["text"]]
+                meta["quotes"] = ctx["external_market_quotes"]
             st.markdown(pretty_answer(meta["text"]))
             render_meta(meta)
         hist.append({"role": "assistant", "content": meta["text"], "meta": meta})
@@ -1886,6 +1950,7 @@ pg = st.navigation({
                 st.Page(page_checker, title="Second Approval", icon="✅"),
                 st.Page(page_release, title="Publish NAV", icon="🚦")],
     "Analyse": [st.Page(page_performance, title="Fund Performance", icon="📈"),
+                st.Page(page_holdings, title="Holdings", icon="📂"),
                 st.Page(page_realfund, title="Real-Fund Check", icon="🏛️"),
                 st.Page(page_quality, title="Price Sources", icon="🧪")],
     "Govern": [st.Page(page_audit, title="Audit Trail", icon="🗂️")],
