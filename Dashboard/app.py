@@ -1716,7 +1716,7 @@ OFFICIAL_DOMAINS = ("sebi.gov.in", "amfiindia.com", "nseindia.com", "bseindia.co
 ESTABLISHED_DOMAINS = ("reuters.com", "bloomberg.com", "economictimes.indiatimes.com", "livemint.com", "business-standard.com",
                        "moneycontrol.com", "thehindubusinessline.com", "financialexpress.com", "cnbctv18.com")
 REL_COLOR = {"HIGH": "#16a34a", "MEDIUM": "#d97706", "LOW": "#dc2626"}
-TAGS = {"[Internal data]": "🟢 **Internal data** ·", "[Web]": "🌐 **Web** ·", "[Market feed]": "📈 **Market feed** ·", "[General knowledge]": "⚪ **General knowledge** ·"}
+TAGS = {"[Internal data]": "🟢 **Internal data** ·", "[Web]": "🌐 **Web** ·", "[Market feed]": "📈 **Market feed** ·", "[Reference]": "📚 **Reference** ·", "[General knowledge]": "⚪ **General knowledge** ·"}
 ASSIST_DISCLAIMER = ("Informational only; not investment advice. Web content is third-party and unverified: confirm it at the "
                      "original source. The assistant cannot take actions; decisions are made only through maker-checker review.")
 ASSIST_SYSTEM = """You are the NAV desk assistant inside the NAV Control Room dashboard of an Indian mutual fund house.
@@ -1736,10 +1736,12 @@ If a figure relates to a security listed in securities_with_open_issues_today, s
 MARKET FEED: external_market_quotes holds delayed third-party quotes (Yahoo Finance, NSE and BSE). Use it only for
 questions about current market prices or to compare with our internal price; tag such paragraphs [Market feed] and
 always give the quote date.
+REFERENCE LIBRARY: reference_library holds checked regulatory and definitional facts. For such questions, use it first,
+tag the paragraph [Reference], and cite the entry id in brackets, e.g. (R1). Never change the wording of a figure in it.
 Write for a busy operations professional: short, specific, plain business language, no rule codes. Never give investment advice."""
 SUGGESTED_QUESTIONS = ["Summarise today for the head of operations", "What needs my action right now?",
                        "How has each fund's NAV moved over the last two weeks?",
-                       "What is SEBI's deadline for publishing a scheme's NAV? (needs web)"]
+                       "What is SEBI's deadline for publishing a scheme's NAV?"]
 
 
 def cfg_text(key, default=""):
@@ -1769,6 +1771,40 @@ def market_quote(ticker):
     except Exception:  # noqa: BLE001
         pass
     return out
+
+# Curated reference library: each fact checked against the named source; re-verify before relying on it.
+REFERENCE_VERIFIED = "28 Nov 2026"
+REFERENCE_LIBRARY = [
+    {"id": "R1", "topic": "NAV publication deadline", "tier": "Official",
+     "fact": "AMCs must calculate the NAV every business day and publish it on the AMFI website and their own website by 11:00 pm.",
+     "source": "SEBI circular via AMFI; scheme information documents", "url": "https://www.amfiindia.com/uploads/Reviewoftimelimitfordisclosureof_NAV_f5ebc65062.pdf"},
+    {"id": "R2", "topic": "NAV precision", "tier": "Official",
+     "fact": "NAV is calculated up to four decimal places.",
+     "source": "HSBC Mutual Fund NAV disclosure document",
+     "url": "https://www.assetmanagement.hsbc.co.in/assets/documents/mutual-funds/en/bc8913a7-a1ed-4c2f-a4b2-cf949dfb9782/nav-disclosure.pdf"},
+    {"id": "R3", "topic": "Indicative NAV (iNAV) for ETFs", "tier": "Official",
+     "fact": "For equity ETFs, the iNAV must be disclosed on the stock exchange during trading hours within a maximum lag of 15 seconds of the underlying market.",
+     "source": "Scheme information document hosted on AMFI", "url": "https://portal.amfiindia.com/spages/14465.pdf"},
+    {"id": "R4", "topic": "Intra-day NAV for ETF transactions with AMCs", "tier": "Official",
+     "fact": "SEBI introduced an intra-day NAV for transactions in ETF units directly with AMCs (circular of 30 Jul 2021).",
+     "source": "SEBI circular SEBI/HO/IMD/IMD-I/DOF5/P/CIR/2021/0606",
+     "url": "https://www.sebi.gov.in/legal/circulars/jul-2021/circular-on-intra-day-net-asset-value-nav-for-transactions-in-units-of-exchange-traded-funds-directly-with-asset-management-companies_51520.html"},
+    {"id": "R5", "topic": "Portfolio disclosure", "tier": "Official",
+     "fact": "Mutual fund schemes disclose their portfolio monthly, within 10 days of the close of each month.",
+     "source": "Scheme information document hosted on AMFI", "url": "https://portal.amfiindia.com/spages/13562.pdf"},
+    {"id": "R6", "topic": "Tax on a mutual fund scheme's income", "tier": "Secondary",
+     "fact": "A mutual fund scheme's own income (dividends, interest, capital gains) is exempt under section 10(23D) of the Income-tax Act, 1961; the Income-tax Act, 2025 (in force from 1 Apr 2026) continues this, with renumbered sections.",
+     "source": "Taxmann analysis", "url": "https://www.taxmann.com/post/blog/mutual-fund-taxation-in-india"},
+    {"id": "R7", "topic": "TDS on dividends paid to mutual funds", "tier": "Secondary",
+     "fact": "Companies do not deduct TDS on dividends paid to mutual funds covered by section 10(23D) (section 196 of the 1961 Act), on a self-declaration by the fund.",
+     "source": "Company dividend TDS FAQs (e.g. NIIT)", "url": "https://www.niit.com/authoring/Documents/TDS/FAQs%20on%20TDS%20on%20Dividend.pdf"},
+    {"id": "R8", "topic": "NAV error materiality benchmark", "tier": "Secondary",
+     "fact": "Luxembourg's CSSF Circular 24/856 (in force 1 Jan 2025) sets NAV-error materiality at 1% for equity UCITS, 0.5% for fixed income and mixed, and 0.2% for money market funds. No equivalent published SEBI threshold was found.",
+     "source": "Clifford Chance briefing on CSSF 24/856", "url": "https://www.cliffordchance.com/content/dam/cliffordchance/briefings/2024/04/cssf-circular-24.pdf"},
+    {"id": "R9", "topic": "Real fund used in the Real-Fund Check", "tier": "Secondary",
+     "fact": "UTI Nifty 50 Index Fund - Direct Plan - Growth: AMFI scheme code 120716, ISIN INF789F01XA0.",
+     "source": "Fund data aggregators (AMFI scheme code)", "url": "https://www.amfiindia.com/spages/NAVAll.txt"},
+]
 
 def build_chat_context(question="", use_web=False):
     nav, funds, cases = T("NAV_Runs"), T("Funds"), T("Cases")
@@ -1842,7 +1878,7 @@ def build_chat_context(question="", use_web=False):
     return {"environment": ENV.get("label", env_key), "nav_date": SEL_DATE, "data_read_at_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M"),
             "publication_deadline": "23:00 IST", "user": ({"name": u["name"] or u["email"], "role": role_of(u)} if u else None),
             "funds_today": fund_rows, "holdings_today": holdings, "securities_with_open_issues_today": open_secs,
-            "external_market_quotes": quotes, "cases_today": [case_row(c, True) for _, c in cday.iterrows()],
+            "external_market_quotes": quotes, "reference_library": {"verified_on": REFERENCE_VERIFIED, "entries": REFERENCE_LIBRARY}, "cases_today": [case_row(c, True) for _, c in cday.iterrows()],
             "releases_today": [{"fund": r["Fund_ID"], "decision": r.get("Decision"), "nav_rs": _rs(r.get("NAV_1e4_Released"), 10000, 4),
                                 "checker": who(r.get("Approved_By")), "at": r.get("Approved_At")}
                                for _, r in rel[rel["Date"] == SEL_DATE].iterrows()] if not rel.empty else [],
@@ -1921,6 +1957,13 @@ def rate_answer(meta):
     text, srcs = meta["text"], meta["sources"]
     tiers = [source_tier(s)[0] for s in srcs]
     parts = []
+    if "[Reference]" in text:
+        ids = sorted(set(re.findall(r"\bR\d+\b", text)))
+        used = [e for e in REFERENCE_LIBRARY if e["id"] in ids]
+        if used and all(e["tier"] == "Official" for e in used):
+            parts.append(("HIGH", f"Reference library ({', '.join(ids)}): official sources, verified {REFERENCE_VERIFIED}"))
+        else:
+            parts.append(("MEDIUM", f"Reference library ({', '.join(ids) or 'no id cited'}): includes secondary sources, verified {REFERENCE_VERIFIED}"))
     if "[Internal data]" in text:
         ur = meta.get("under_review") or []
         parts.append(("MEDIUM", f"Internal data, but {', '.join(ur)} has an open issue: figure under review") if ur
@@ -1966,6 +2009,13 @@ def render_meta(meta):
                     st.html(meta["widget"])
                 except Exception:  # noqa: BLE001
                     pass
+    cited = [e for e in REFERENCE_LIBRARY if re.search(r"\b" + e["id"] + r"\b", meta["text"])]
+    if cited:
+        with st.expander(f"Reference entries cited ({len(cited)})"):
+            for e in cited:
+                tier_col = "#16a34a" if e["tier"] == "Official" else "#d97706"
+                st.markdown(f'{chip(e["tier"], tier_col)} **{e["id"]} · {e["topic"]}** — <a href="{e["url"]}" target="_blank">'
+                            f'{e["source"]}</a> · verified {REFERENCE_VERIFIED}', unsafe_allow_html=True)
     with st.expander("How this answer was produced"):
         st.caption(f"Web search requested: {meta.get('web_requested')} · web search worked: {not meta.get('web_failed')} · "
                    f"securities under review mentioned: {meta.get('under_review') or 'none'} · "
