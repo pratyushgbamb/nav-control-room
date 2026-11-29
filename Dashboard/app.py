@@ -32,6 +32,9 @@ LABELS = ["STALE_PRICE", "FAT_FINGER", "SOURCE_VARIANCE", "MISSING_PRICE", "UNPR
           "FEE_ERROR", "GENUINE_MARKET_MOVE", "BENIGN_NOISE", "UNEXPLAINED"]
 ACTIONS = ["USE_SELECTED_PRICE", "CONFIRM_PRICE_MANUALLY", "BOOK_CORPORATE_ACTION", "RECALCULATE_FEE", "NO_ACTION", "INVESTIGATE"]
 REASONS = ["VENDOR_ERROR", "CA_MISSED", "FEE_SETUP", "GENUINE_MOVE", "AI_MISREAD_EVIDENCE", "NEEDS_SENIOR", "CLEAN_RELEASE", "OTHER"]
+SHOW_ADMIN = False
+ADMIN_RULES = {"N02", "N03"}
+ADMIN_COLS = ["Admin_NAV_1e4", "Admin_Break_bps", "N02", "N03"]
 RULE_PLAIN = {
     "P01": "Missing price", "P02": "No valid price", "P03": "Stale price", "P04": "Fat-finger price",
     "P05": "Sources disagree", "P06": "Large price move", "P07": "Price not corroborated",
@@ -199,7 +202,16 @@ def load_tab(sheet_id, tab, key_col):
 
 
 def T(tab):
-    return load_tab(ENV["sheet_id"], tab, TABS[tab])
+    df = load_tab(ENV["sheet_id"], tab, TABS[tab])
+    if SHOW_ADMIN or df.empty:
+        return df
+    if tab == "Cases" and "Root_Rule_ID" in df:
+        df = df[~df["Root_Rule_ID"].isin(ADMIN_RULES)]
+    elif tab == "Flags" and "Rule_ID" in df:
+        df = df[~df["Rule_ID"].isin(ADMIN_RULES)]
+    elif tab in ("NAV_Runs", "NAV_Snapshots"):
+        df = df.drop(columns=[c for c in ADMIN_COLS if c in df.columns])
+    return df.reset_index(drop=True)
 
 
 def num(v):
@@ -546,7 +558,7 @@ def evidence_panel(c, f):
         st.markdown("**NAV context**")
         view = pd.DataFrame({"Fund": ctx["Fund_ID"], "NAV": ctx["NAV_1e4"].apply(nav_text),
                              "Expected": ctx["Expected_NAV_1e4"].apply(nav_text), "Dev vs expected": ctx["Dev_vs_Expected_bps"].apply(fmt_bps),
-                             "Band": ctx["Band_bps"].apply(lambda v: fmt_bps(v, False)), "Admin break": ctx["Admin_Break_bps"].apply(lambda v: fmt_bps(v, False)),
+                             "Band": ctx["Band_bps"].apply(lambda v: fmt_bps(v, False)),
                              "Status": ctx["Fund_Day_Status"]})
         st.dataframe(view, hide_index=True, use_container_width=True)
         mini_waterfall(ctx.iloc[0], height=280)
@@ -836,7 +848,7 @@ def pipeline_html(day, exc, cday):
 
 
 def control_matrix(day, exc):
-    controls = ["Prices", "Corp. actions", "Fees", "Expected NAV", "Administrator", "Attribution", "Release"]
+    controls = ["Prices", "Corp. actions", "Fees", "Expected NAV", "Attribution", "Release"]
     z, txt = [], []
     for _, r in day.iterrows():
         f = r["Fund_ID"]
@@ -854,8 +866,6 @@ def control_matrix(day, exc):
         cells = [case_cell("P"), case_cell("C"), case_cell("F")]
         dev = num(r.get("Dev_vs_Expected_bps"))
         cells.append((3, "n/a") if dev is None else ((2 if truthy(r.get("N01")) else 0), f"{dev:+.0f} bps"))
-        brk = num(r.get("Admin_Break_bps"))
-        cells.append((2, "missing") if brk is None else ((3 if truthy(r.get("N03")) else 2 if truthy(r.get("N02")) else 0), f"{brk:.1f} bps"))
         res, prev = num(r.get("Attr_Residual_1e4")), num(r.get("Prev_NAV_1e4"))
         rb = None if res is None or not prev else res / prev * 10000
         cells.append((3, "n/a") if rb is None else ((2 if truthy(r.get("N04")) else 0), f"{rb:+.1f} bps"))
@@ -969,7 +979,7 @@ def nav_board(day):
             f'<div class="v">{nav_text(r.get("NAV_1e4"))}</div>'
             f'<div class="s">{chg}</div>'
             f'<div class="s">Net assets {aum} · {chip(FUND_STATUS_PLAIN.get(s, s or "—"), colr)}</div>'
-            f'<div class="s">Expected {nav_text(r.get("Expected_NAV_1e4"))} · Admin {nav_text(r.get("Admin_NAV_1e4"))}{cap_txt}</div>'
+            f'<div class="s">Expected {nav_text(r.get("Expected_NAV_1e4"))} {cap_txt}</div>'
             f'</div>', unsafe_allow_html=True)
 
 CT_VIEWS = ["🧭 Overview", "📊 NAV checks", "⚙️ Workflow", "🕘 Activity"]
@@ -1013,10 +1023,11 @@ def control_tower_body():
 
     # ---- 2. NAV checks: expected-NAV control, trend, administrator reconciliation
     elif view == CT_VIEWS[1]:
-        dev, band, brk = numcol(day, "Dev_vs_Expected_bps"), numcol(day, "Band_bps"), numcol(day, "Admin_Break_bps")
+        dev, band = numcol(day, "Dev_vs_Expected_bps"), numcol(day, "Band_bps")
         moves = numcol(day, "NAV_Change_bps").abs()
-        tiles([("Outside expected band", int((dev.abs() > band).sum()), "funds (rule N01)", "#0891b2"),
-               ("Max admin break", "—" if brk.dropna().empty else f"{brk.max():.1f} bps", f"{int((brk > 10).sum())} above 10 bps", "#3b82f6"),
+        unx = (numcol(day, "Attr_Residual_1e4") / numcol(day, "Prev_NAV_1e4") * 10000).abs()
+        tiles([("Outside expected band", int((dev.abs() > band).sum()), "funds", "#0891b2"),
+               ("Largest unexplained move", "—" if unx.dropna().empty else f"{unx.max():.1f} bps", "NAV change not explained by market, dividends, fees", "#3b82f6"),
                ("Largest NAV move", "—" if moves.dropna().empty else f"{moves.max():.0f} bps", "vs previous business day", "#a78bfa")])
         c1, c2 = st.columns([5, 5])
         c1.markdown("**Actual NAV vs frozen expected NAV (bps)** &nbsp; " + chip("inside band", "#16a34a") + " "
@@ -1216,7 +1227,7 @@ def page_performance():
                      "Beta": num(betas.get(f)), "Days": len(s)})
     stats = pd.DataFrame(rows)
     n01 = int(sub["N01"].apply(truthy).sum()) if "N01" in sub else 0
-    brk = numcol(sub, "Admin_Break_bps")
+    unx = (numcol(sub, "Attr_Residual_1e4") / numcol(sub, "Prev_NAV_1e4") * 10000).abs()
     if not stats.empty:
         best, worst = stats.loc[stats["Return %"].idxmax()], stats.loc[stats["Return %"].idxmin()]
         dd = stats.loc[stats["Max drawdown %"].idxmin()]
@@ -1225,8 +1236,8 @@ def page_performance():
                ("Avg volatility", f"{stats['Volatility %'].mean():.1f}%", "annualised", "#3b82f6"),
                ("Worst drawdown", f"{dd['Max drawdown %']:.2f}%", dd["Fund"], "#d97706"),
                ("Band breaches", n01, "fund-days outside expected band (N01)", "#0891b2"),
-               ("Avg admin break", "—" if brk.dropna().empty else f"{brk.mean():.1f} bps",
-                "—" if brk.dropna().empty else f"max {brk.max():.1f} bps", "#7c3aed")])
+               ("Avg unexplained move", "—" if unx.dropna().empty else f"{unx.mean():.2f} bps",
+                "—" if unx.dropna().empty else f"max {unx.max():.1f} bps", "#7c3aed")])
 
     g1, g2 = st.columns([6, 4])
     reb = piv.apply(lambda s: s / s.dropna().iloc[0] * 100 if s.notna().any() else s)
@@ -1279,10 +1290,9 @@ def page_performance():
                                        ("Attr_Fees_1e4", "Fees", "#d97706"), ("Attr_Residual_1e4", "Unexplained", "#dc2626"))])
     fa.update_layout(barmode="relative")
     g5.plotly_chart(style(fa, 300, f"{one}: daily NAV move by driver (bps)"), use_container_width=True, config={"displayModeBar": False})
-    fk = go.Figure(go.Scatter(x=o["Date"], y=numcol(o, "Admin_Break_bps"), mode="lines+markers", line=dict(color="#a78bfa")))
-    fk.add_hline(y=10, line_dash="dot", line_color="#d97706")
-    fk.add_hline(y=50, line_dash="dot", line_color="#dc2626")
-    g6.plotly_chart(style(fk, 300, f"{one}: break vs administrator (bps)"), use_container_width=True, config={"displayModeBar": False})
+    dv, bd = numcol(o, "Dev_vs_Expected_bps"), numcol(o, "Band_bps")
+    fk = go.Figure(go.Bar(x=o["Date"], y=dv, marker_color=np.where(dv.abs() > bd, "#dc2626", "#16a34a")))
+    g6.plotly_chart(style(fk, 300, f"{one}: actual minus expected NAV (bps)"), use_container_width=True, config={"displayModeBar": False})
 
 
 def page_realfund():
