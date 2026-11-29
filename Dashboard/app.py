@@ -1907,10 +1907,10 @@ def render_meta(meta):
     if meta["text"].startswith("⚠️"):
         return
     level, parts = rate_answer(meta)
-    st.markdown(f'<div class="card">Reliability {chip(level, REL_COLOR[level])} &nbsp; '
-                + " · ".join(f"{chip(lv, REL_COLOR[lv])} {why}" for lv, why in parts) + "</div>", unsafe_allow_html=True)
+    st.markdown(f'<div class="card"><b>Reliability: {chip(level, REL_COLOR[level])}</b><br>'
+                + "<br>".join(f"{chip(lv, REL_COLOR[lv])} {why}" for lv, why in parts) + "</div>", unsafe_allow_html=True)
     if meta.get("web_failed"):
-        st.caption("Web search was not available for this request; the answer uses internal data only.")
+        st.caption("Web search was not available for this request. " + str(meta.get("web_error", "")))
     if meta["sources"]:
         with st.expander(f"Web sources ({len(meta['sources'])}) and searches used"):
             for s in meta["sources"]:
@@ -1923,6 +1923,10 @@ def render_meta(meta):
                     st.html(meta["widget"])
                 except Exception:  # noqa: BLE001
                     pass
+    with st.expander("How this answer was produced"):
+        st.caption(f"Web search requested: {meta.get('web_requested')} · web search worked: {not meta.get('web_failed')} · "
+                   f"securities under review mentioned: {meta.get('under_review') or 'none'} · "
+                   f"market quotes fetched: {meta.get('quotes') or 'none'}")
     st.caption(ASSIST_DISCLAIMER)
 
 def page_assistant():
@@ -1954,8 +1958,11 @@ def page_assistant():
         with st.chat_message("user"):
             st.markdown(prompt)
         with st.chat_message("assistant"):
-            with st.spinner("Reading the data…" if not use_web else "Reading the data and searching the web…"):
-                meta = gemini_chat(hist, build_chat_context(prompt), use_web)
+            with st.spinner("Reading the data…" if not use_web else "Reading the data and checking outside sources…"):
+                ctx = build_chat_context(prompt, use_web)
+                meta = gemini_chat(hist, ctx, use_web)
+                meta["under_review"] = [s for s in ctx.get("securities_with_open_issues_today", []) if s in meta["text"]]
+                meta["quotes"] = ctx.get("external_market_quotes", {})
             st.markdown(pretty_answer(meta["text"]))
             render_meta(meta)
         hist.append({"role": "assistant", "content": meta["text"], "meta": meta})
