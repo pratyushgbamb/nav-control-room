@@ -310,6 +310,16 @@ def fill_missing_closes(close, vol, D, tick, secs):
         missing = still
     return missing
 
+MANUAL_CA_FILE = os.environ.get('MANUAL_CA_FILE', 'manual_corp_actions.csv')
+
+
+def load_manual_ca():
+    """Corporate actions entered from exchange announcements; used when the market feed does not report them."""
+    if not os.path.exists(MANUAL_CA_FILE):
+        return {}
+    df = pd.read_csv(MANUAL_CA_FILE, dtype=str).fillna('')
+    return {(r['Security_ID'].strip(), r['Ex_Date'].strip()): r for _, r in df.iterrows()}
+
 def run(inject=0):
     state = api('state', {})['state']
     if state['mode'] != 'LIVE':
@@ -341,6 +351,7 @@ def run(inject=0):
     if miss:
         sys.exit(f'Yahoo still has no close for {miss} on {d} after 3 retries; the 20:15 run will try again.')
     gap = (D - pd.Timestamp(last)).days
+      manual = load_manual_ca()
 
     funds = [f['Fund_ID'] for f in state['funds']]
     bps = {f['Fund_ID']: int(f['Mgmt_Fee_bps_PA']) for f in state['funds']}
@@ -371,6 +382,21 @@ def run(inject=0):
 
     A = {s: to_paise(close.at[D, tick[s]]) for s in secs}
     V = {s: int(val(vol, D, tick[s])) for s in secs}
+    # Guard: if Yahoo's history is already adjusted for a later split/bonus, restore today's close to the unadjusted level
+    Dl = pd.Timestamp(last)
+    for s in secs:
+        t, pv = tick[s], prev_px(s, 'A')
+        try:
+            yv = float(close.at[Dl, t])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if not pv or not yv or pd.isna(yv):
+            continue
+        ratio = (pv / 100) / yv
+        k = next((k for k in (2, 3, 4, 5, 10) if abs(ratio / k - 1) < 0.02), None)
+        if k and not val(spl, D, t) and (s, d) not in manual:
+            A[s], V[s] = rhu_mul(A[s], k), V[s] // k
+            print(f'{s}: Yahoo history appears adjusted {k}x for a later corporate action; today\'s close restored to the unadjusted level.')
     B = {s: noisy(A[s], d, s, 'B') for s in secs}
     C = {s: noisy(A[s], d, s, 'C') for s in secs}
     holders = defaultdict(list)
@@ -384,6 +410,14 @@ def run(inject=0):
         if not holders[s]:
             continue
         sp, dv = val(spl, D, tick[s]), val(divs, D, tick[s])
+        m = manual.get((s, d))
+        if m is not None:
+            if m['CA_Type'].upper() == 'SPLIT' and not sp:
+                sp = float(m['Ratio_New']) / float(m['Ratio_Old'])
+                print(f'{s}: split/bonus {m["Ratio_New"]}:{m["Ratio_Old"]} taken from the manual calendar ({m["Source"]})')
+            elif m['CA_Type'].upper() == 'DIVIDEND' and not dv and m['DPS_Rs']:
+                dv = float(m['DPS_Rs'])
+                print(f'{s}: dividend Rs {m["DPS_Rs"]} taken from the manual calendar ({m["Source"]})')
         if sp and abs(sp - 1.0) > 1e-9:
             fr = Fraction(sp).limit_denominator(10)
             cid = f'CA-L-{d.replace("-", "")}-{s}-S'
