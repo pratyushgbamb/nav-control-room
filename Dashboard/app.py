@@ -984,7 +984,49 @@ def nav_board(day):
 
 CT_VIEWS = ["🧭 Overview", "📊 NAV checks", "⚙️ Workflow", "🕘 Activity"]
 
+def render_stock_contributions(r):
+    """Stock-by-stock split of the waterfall's 'Market move' (and 'Dividends') bar for one fund-day."""
+    pos, sec = T("Positions"), T("Securities")
+    p = pos[(pos["Date"] == r["Date"]) & (pos["Fund_ID"] == r["Fund_ID"])].copy() if not pos.empty else pos
+    units, prev_nav = num(r.get("Units_Milli")), num(r.get("Prev_NAV_1e4"))
+    eff = numcol(p, "Market_Effect_Paise") if not p.empty else pd.Series(dtype=float)
+    if p.empty or not units or not prev_nav or eff.dropna().empty:
+        st.caption("Stock-level breakdown not available (NAV not computable, or no previous day).")
+        return
+    comp = dict(zip(sec["Security_ID"], sec["Company_Name"])) if not sec.empty else {}
+    prev_val = numcol(p, "Prev_Qty") * numcol(p, "Prev_Price_Paise")
+    sf = numcol(p, "Split_Factor_Today").fillna(1)
+    v = pd.DataFrame({
+        "Stock": p["Security_ID"], "Company": p["Security_ID"].map(comp),
+        "Weight yesterday %": prev_val / prev_val.sum() * 100,
+        "Price change %": (numcol(p, "Selected_Price_Paise") * sf / numcol(p, "Prev_Price_Paise") - 1) * 100,
+        "Market move (₹/unit)": eff * 10 / units,
+        "Dividends (₹/unit)": numcol(p, "Expected_Div_Paise").fillna(0) * 10 / units,
+        "Split / bonus today": np.where(sf != 1, sf.map(lambda x: f"{x:g}:1"), ""),
+    })
+    v["Contribution (bps)"] = (v["Market move (₹/unit)"] + v["Dividends (₹/unit)"]) / (prev_nav / 10000) * 10000
+    v = v.sort_values("Contribution (bps)").reset_index(drop=True)
 
+    st.markdown("**Which stocks moved the NAV?** · contribution of each holding to today's change")
+    c1, c2 = st.columns([4, 6])
+    fig = go.Figure(go.Bar(x=v["Contribution (bps)"], y=v["Stock"], orientation="h",
+                           marker_color=np.where(v["Contribution (bps)"] >= 0, "#16a34a", "#dc2626"),
+                           text=[f"{x:+.1f}" for x in v["Contribution (bps)"]], textposition="outside"))
+    fig.add_vline(x=0, line_color="#94a3b8", line_width=1)
+    c1.plotly_chart(style(fig, 40 + 28 * len(v), "Contribution to NAV change (bps)"), use_container_width=True,
+                    config={"displayModeBar": False})
+    c2.dataframe(v, hide_index=True, use_container_width=True, height=40 + 35 * len(v), column_config={
+        "Weight yesterday %": st.column_config.NumberColumn(format="%.1f"),
+        "Price change %": st.column_config.NumberColumn(format="%+.2f"),
+        "Market move (₹/unit)": st.column_config.NumberColumn(format="%+.4f"),
+        "Dividends (₹/unit)": st.column_config.NumberColumn(format="%+.4f"),
+        "Contribution (bps)": st.column_config.NumberColumn(format="%+.1f")})
+    tot_m, tot_d = v["Market move (₹/unit)"].sum(), v["Dividends (₹/unit)"].sum()
+    bar_m, bar_d = (num(r.get("Attr_Market_1e4")) or 0) / 10000, (num(r.get("Attr_Income_1e4")) or 0) / 10000
+    st.caption(f"Reconciliation: stocks add up to {tot_m:+.4f} ₹/unit market move (waterfall bar {bar_m:+.4f}) and "
+               f"{tot_d:+.4f} ₹/unit dividends (bar {bar_d:+.4f}); any difference is rounding to ₹0.0001. "
+               "Price changes are adjusted for splits and bonuses going ex today.")
+              
 def control_tower_body():
     nav, funds, cases = T("NAV_Runs"), T("Funds"), T("Cases")
     day = nav[nav["Date"] == SEL_DATE].copy() if (not nav.empty and SEL_DATE) else pd.DataFrame()
@@ -1042,6 +1084,7 @@ def control_tower_body():
         f_sel = st.selectbox("Fund", list(day["Fund_ID"]), key="ct_wf_fund",
                              format_func=lambda f: f"{f} · {dict(zip(day['Fund_ID'], day.get('Fund_Name', day['Fund_ID'])))[f]}")
         mini_waterfall(day[day["Fund_ID"] == f_sel].iloc[0], height=360)
+        render_stock_contributions(day[day["Fund_ID"] == f_sel].iloc[0])
 
     # ---- 3. Workflow: pipeline, case status, AI coverage
     elif view == CT_VIEWS[2]:
