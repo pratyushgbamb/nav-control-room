@@ -1897,6 +1897,34 @@ def rate_answer(meta):
     level = min((p[0] for p in parts), key=["LOW", "MEDIUM", "HIGH"].index)
     return level, parts
 
+
+def pretty_answer(text):
+    for k, v in TAGS.items():
+        text = text.replace(k, v)
+    return text
+
+def render_meta(meta):
+    if meta["text"].startswith("⚠️"):
+        return
+    level, parts = rate_answer(meta)
+    st.markdown(f'<div class="card">Reliability {chip(level, REL_COLOR[level])} &nbsp; '
+                + " · ".join(f"{chip(lv, REL_COLOR[lv])} {why}" for lv, why in parts) + "</div>", unsafe_allow_html=True)
+    if meta.get("web_failed"):
+        st.caption("Web search was not available for this request; the answer uses internal data only.")
+    if meta["sources"]:
+        with st.expander(f"Web sources ({len(meta['sources'])}) and searches used"):
+            for s in meta["sources"]:
+                tier, col = source_tier(s)
+                st.markdown(f'{chip(tier, col)} <a href="{s["uri"]}" target="_blank">{s["title"] or "source"}</a>', unsafe_allow_html=True)
+            if meta["queries"]:
+                st.caption("Searches run: " + " · ".join(meta["queries"]))
+            if meta.get("widget"):
+                try:
+                    st.html(meta["widget"])
+                except Exception:  # noqa: BLE001
+                    pass
+    st.caption(ASSIST_DISCLAIMER)
+
 def page_assistant():
     st.markdown("### 💬 Ask the Desk")
     if not _secret("gemini_api_key"):
@@ -1927,10 +1955,7 @@ def page_assistant():
             st.markdown(prompt)
         with st.chat_message("assistant"):
             with st.spinner("Reading the data…" if not use_web else "Reading the data and searching the web…"):
-                ctx = build_chat_context(prompt, use_web)
-                meta = gemini_chat(hist, ctx, use_web)
-                meta["under_review"] = [s for s in ctx["securities_with_open_issues_today"] if s in meta["text"]]
-                meta["quotes"] = ctx["external_market_quotes"]
+                meta = gemini_chat(hist, build_chat_context(prompt), use_web)
             st.markdown(pretty_answer(meta["text"]))
             render_meta(meta)
         hist.append({"role": "assistant", "content": meta["text"], "meta": meta})
