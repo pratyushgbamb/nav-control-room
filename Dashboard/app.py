@@ -70,7 +70,7 @@ TABS = {"Funds": "Fund_ID", "NAV_Runs": "Run_Key", "Cases": "Case_ID", "AI_Decis
         "Release_Log": "Release_ID", "Reviewers": "Reviewer_Email", "NAV_Snapshots": "Snapshot_Key", "Price_Overrides": "Price_Key",
         "Calendar": "Date", "Run_Log": "Run_ID", "Flags": "Flag_ID", "RealFund_NAV": "RF_Key", "Prices": "Price_Key",
         "Positions": "Position_Key", "CorpActions": "CA_ID", "CA_Bookings": "Booking_ID", "Fee_Accruals": "Accrual_Key",
-        "Rule_Catalogue": "Rule_ID", "Config": "Param_Key"}
+        "Rule_Catalogue": "Rule_ID", "Config": "Param_Key", "Securities": "Security_ID"}
 DATE_COLS = {"Date", "Prev_Business_Day", "Ex_Date", "Pay_Date"}
 TS_COLS = {"Timestamp", "Approved_At", "Start_Time", "End_Time", "Created_At", "Closed_At", "Called_At", "Captured_At",
            "Confirmed_At", "Computed_At", "Expected_Frozen_At"}
