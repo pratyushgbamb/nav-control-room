@@ -12,6 +12,7 @@ import hmac
 import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
+import os
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -788,6 +789,7 @@ def select_and_render(table, cols, key):
     ev = st.dataframe(table[cols], hide_index=True, use_container_width=True, on_select="rerun",
                       selection_mode="single-row", key=key)
     rows = ev.selection.rows if ev is not None and hasattr(ev, "selection") else []
+    rows = [i for i in rows if 0 <= i < len(table)]          # the list may have shrunk after a decision
     if rows:
         render_case(table.iloc[rows[0]]["Case_ID"])
     else:
@@ -1179,7 +1181,7 @@ def page_cases():
                     "AI conf": st.column_config.ProgressColumn("AI conf.", min_value=0.0, max_value=1.0, format="%.2f"),
                 })
             rows = ev.selection.rows if ev is not None and hasattr(ev, "selection") else []
-            sel_id = q.iloc[rows[0]]["Case_ID"] if rows else None
+            sel_id = q.iloc[rows[0]]["Case_ID"] if rows and 0 <= rows[0] < len(q) else None
             st.caption("🔴 HARD open · 🟡 WARN open · 🟠 escalated · 🟣 awaiting checker · 🟢 closed")
     with right:
         if sel_id:
@@ -1599,6 +1601,107 @@ def page_holdings():
     by = view.groupby("Sector")["Value (₹ cr)"].sum().sort_values(ascending=False)
     fig = go.Figure(go.Pie(labels=by.index, values=by.values, hole=0.55, textinfo="label+percent", showlegend=False))
     c2.plotly_chart(style(fig, 460, "Value by sector"), use_container_width=True, config={"displayModeBar": False})
+
+def manual_ca_calendar():
+    for path in ("manual_corp_actions.csv", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "manual_corp_actions.csv")):
+        if os.path.exists(path):
+            return pd.read_csv(path, dtype=str).fillna("")
+    return pd.DataFrame()
+
+
+def page_corporate_actions():
+    flash()
+    ca, pos, cases, sec = T("CorpActions"), T("Positions"), T("Cases"), T("Securities")
+    comp = dict(zip(sec["Security_ID"], sec["Company_Name"])) if not sec.empty else {}
+    c1, c2 = st.columns([3, 3])
+    scope = c1.segmented_control("Period", ["Around selected date (±10 days)", "All dates"],
+                                 default="Around selected date (±10 days)", key="ca_scope") or "All dates"
+    types = c2.multiselect("Type", ["DIVIDEND", "SPLIT"], default=["DIVIDEND", "SPLIT"],
+                           format_func=lambda t: "Dividend" if t == "DIVIDEND" else "Split / bonus")
+    cad = ca[ca["CA_Type"].isin(types)].copy() if not ca.empty else ca
+    if not cad.empty and scope.startswith("Around") and SEL_DATE:
+        lo = (pd.Timestamp(SEL_DATE) - pd.Timedelta(days=10)).strftime("%Y-%m-%d")
+        hi = (pd.Timestamp(SEL_DATE) + pd.Timedelta(days=10)).strftime("%Y-%m-%d")
+        cad = cad[(cad["Ex_Date"] >= lo) & (cad["Ex_Date"] <= hi)]
+    issue_cases = cases[cases["Root_Rule_ID"].isin(["C01", "C02", "C03", "C04"])] if not cases.empty else cases
+    rows = []
+    for _, a in cad.iterrows():
+        s, ex, typ = a["Security_ID"], a["Ex_Date"], a["CA_Type"]
+        terms = (f"₹{(num(a.get('DPS_Paise')) or 0) / 100:,.2f} per share" if typ == "DIVIDEND"
+                 else f"{a.get('Ratio_New')}:{a.get('Ratio_Old')} split / bonus")
+        base = {"Stock": s, "Company": comp.get(s, ""), "Type": "Dividend" if typ == "DIVIDEND" else "Split / bonus",
+                "Terms": terms, "Ex-date": ex, "Pay date": a.get("Pay_Date", "") if typ == "DIVIDEND" else "—",
+                "Source": str(a.get("Origin", "")).title()}
+        p = pos[(pos["Date"] == ex) & (pos["Security_ID"] == s)] if not pos.empty else pos
+        if p.empty:
+            rows.append({**base, "Fund": "—", "Expected": "—", "Booked": "—", "Status": "Not held, or date not yet processed", "Issue raised": "—"})
+            continue
+        for _, r in p.iterrows():
+            f = r["Fund_ID"]
+            if typ == "DIVIDEND":
+                exp, bk = num(r.get("Expected_Div_Paise")) or 0, num(r.get("Booked_Div_Paise")) or 0
+                if exp == 0:
+                    status = "—"
+                elif abs(bk - exp) < 0.5:
+                    paid = str(a.get("Pay_Date", "")) and SEL_DATE and str(a.get("Pay_Date")) <= SEL_DATE
+                    status = "💰 Paid into cash" if paid else "⏳ Receivable until pay date"
+                elif bk == 0:
+                    status = "❌ Not booked"
+                else:
+                    status = "⚠️ Amount differs"
+                exp_t, bk_t = inr(exp / 100), inr(bk / 100)
+            else:
+                sf = num(r.get("Split_Factor_Today")) or 1
+                pq, q = num(r.get("Prev_Qty")), num(r.get("Quantity"))
+                ok = pq is not None and q is not None and abs(q - pq * sf) < 0.5
+                status = "✅ Quantity adjusted" if ok else "❌ Quantity not adjusted"
+                exp_t = "—" if pq is None else f"{pq:,.0f} → {pq * sf:,.0f} shares"
+                bk_t = "—" if q is None else f"{q:,.0f} shares"
+            cs = issue_cases[(issue_cases["Date"] == ex) & (issue_cases["Security_ID"] == s) &
+                             issue_cases["Fund_IDs"].astype(str).str.split(",").apply(lambda x: f in x)] if not issue_cases.empty else issue_cases
+            flag = ", ".join(f"{c['Case_ID']} ({CASE_STATUS_PLAIN.get(str(c['Status']), c['Status'])})" for _, c in cs.iterrows()) or "—"
+            rows.append({**base, "Fund": f, "Expected": exp_t, "Booked": bk_t, "Status": status, "Issue raised": flag})
+    view = pd.DataFrame(rows)
+
+    n_ev = len(cad)
+    n_div = int((cad["CA_Type"] == "DIVIDEND").sum()) if n_ev else 0
+    n_flag = int((view["Issue raised"] != "—").sum()) if not view.empty else 0
+    recv = 0.0
+    if not ca.empty and not pos.empty and SEL_DATE:
+        live_div = ca[(ca["CA_Type"] == "DIVIDEND") & (ca["Ex_Date"] <= SEL_DATE) & (ca["Pay_Date"] > SEL_DATE)]
+        for _, a in live_div.iterrows():
+            pp = pos[(pos["Date"] == a["Ex_Date"]) & (pos["Security_ID"] == a["Security_ID"])]
+            recv += float(numcol(pp, "Booked_Div_Paise").fillna(0).sum()) / 100
+    tiles([("Events", n_ev, "in the selected period", "#3b82f6"),
+           ("Dividends", n_div, "cash dividends going ex", "#16a34a"),
+           ("Splits / bonuses", n_ev - n_div, "quantity adjustments", "#a78bfa"),
+           ("Issues raised", n_flag, "fund-events flagged on the ex-date", "#dc2626"),
+           ("Receivables outstanding", inr(recv), f"dividends ex but unpaid at {SEL_DATE}", "#d97706")])
+    st.markdown('<div style="height:10px"></div>', unsafe_allow_html=True)
+    if n_ev:
+        colors = {"DIVIDEND": "#16a34a", "SPLIT": "#a78bfa"}
+        fig = go.Figure([go.Scatter(x=g["Ex_Date"], y=g["Security_ID"], mode="markers", name="Dividend" if t == "DIVIDEND" else "Split / bonus",
+                                    marker=dict(size=14, color=colors.get(t, "#64748b"), symbol="diamond" if t == "SPLIT" else "circle"))
+                         for t, g in cad.groupby("CA_Type")])
+        if SEL_DATE:
+            fig.add_vline(x=SEL_DATE, line_dash="dot", line_color="#94a3b8")
+        st.plotly_chart(style(fig, 80 + 30 * cad["Security_ID"].nunique(), "Corporate actions by ex-date (dotted line = valuation date)"),
+                        use_container_width=True, config={"displayModeBar": False})
+        st.markdown("**Event by fund: what should have been booked, and what was**")
+        st.dataframe(view, hide_index=True, use_container_width=True)
+        st.caption("Status shows the current books. Errors corrected after the ex-date (e.g. by a vendor restatement) show as booked; "
+                   "'Issue raised' shows what the system flagged on the ex-date itself.")
+    else:
+        st.info("No corporate actions in this period.")
+    up = manual_ca_calendar()
+    if not up.empty:
+        last_done = max(T("NAV_Runs")["Date"]) if not T("NAV_Runs").empty else ""
+        up = up[up["Ex_Date"] > last_done]
+        if not up.empty:
+            st.markdown("**Announced, not yet ex** · from the manual corporate-action calendar")
+            st.dataframe(up.rename(columns={"Security_ID": "Stock", "CA_Type": "Type", "Ex_Date": "Ex-date",
+                                            "Ratio_New": "New", "Ratio_Old": "Old", "DPS_Rs": "Dividend ₹/share"}),
+                         hide_index=True, use_container_width=True)
 
 # ---------------------------------------------------------------------------- branding + executive summary
 def brand_header():
@@ -2074,6 +2177,7 @@ pg = st.navigation({
                 st.Page(page_release, title="Publish NAV", icon="🚦")],
     "Analyse": [st.Page(page_performance, title="Fund Performance", icon="📈"),
                 st.Page(page_holdings, title="Holdings", icon="📂"),
+                st.Page(page_corporate_actions, title="Corporate Actions", icon="📅"),
                 st.Page(page_realfund, title="Real-Fund Check", icon="🏛️"),
                 st.Page(page_quality, title="Price Sources", icon="🧪")],
     "Govern": [st.Page(page_audit, title="Audit Trail", icon="🗂️")],
