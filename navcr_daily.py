@@ -320,6 +320,24 @@ def load_manual_ca():
     df = pd.read_csv(MANUAL_CA_FILE, dtype=str).fillna('')
     return {(r['Security_ID'].strip(), r['Ex_Date'].strip()): r for _, r in df.iterrows()}
 
+def fetch_nifty_close(D, nifty):
+    """Re-fetches the Nifty 50 close for day D on its own, with retries."""
+    import yfinance as yf
+    for attempt in range(3):
+        try:
+            h = yf.Ticker('^NSEI').history(start=(D - pd.Timedelta(days=10)).strftime('%Y-%m-%d'),
+                                           end=(D + pd.Timedelta(days=1)).strftime('%Y-%m-%d'), auto_adjust=False)
+            if h.index.tz is not None:
+                h.index = h.index.tz_localize(None)
+            s = h['Close'].dropna()
+            s.index = s.index.normalize()
+            if D.normalize() in s.index:
+                return pd.concat([nifty[~nifty.index.isin(s.index)], s]).sort_index()
+        except Exception as e:  # noqa: BLE001
+            print(f'Nifty retry {attempt + 1}: {type(e).__name__}: {e}')
+        time.sleep(5 * (attempt + 1))
+    return nifty
+
 def run(inject=0):
     state = api('state', {})['state']
     if state['mode'] != 'LIVE':
@@ -333,8 +351,13 @@ def run(inject=0):
     raw = yf_download(list(tick.values()) + ['^NSEI'], (pd.Timestamp(last) - pd.Timedelta(days=10)).strftime('%Y-%m-%d'),
                       (now + dt.timedelta(days=1)).strftime('%Y-%m-%d'))
     close, vol, divs, spl = (field(raw, k) for k in ('Close', 'Volume', 'Dividends', 'Stock Splits'))
-    nifty = close['^NSEI'].dropna()
-    cand = [x for x in nifty.index if x.strftime('%Y-%m-%d') > last]
+    nifty = close['^NSEI'].dropna() if '^NSEI' in close.columns else pd.Series(dtype=float)
+    stock_cols = [tick[s] for s in secs if tick[s] in close.columns]
+    share = close[stock_cols].notna().mean(axis=1) if stock_cols else pd.Series(dtype=float)
+    stock_days = [x for x in share.index if share.loc[x] >= 0.9]          # a day counts if 90%+ of our stocks have a close
+    print(f'Latest date from Yahoo: Nifty {nifty.index.max().date() if len(nifty) else "none"}, '
+          f'stocks {max(stock_days).date() if stock_days else "none"}')
+    cand = sorted({x for x in list(nifty.index) + stock_days if x.strftime('%Y-%m-%d') > last})
     if cand and cand[0].date() == now.date() and (now.hour, now.minute) < (16, 0):
         cand = []
     if not cand:
@@ -342,6 +365,10 @@ def run(inject=0):
         return
     D = cand[0]
     d = D.strftime('%Y-%m-%d')
+    if D not in nifty.index:
+        nifty = fetch_nifty_close(D, nifty)
+        if D not in nifty.index:
+            sys.exit(f'Nifty 50 close for {d} is not yet available from Yahoo; the next scheduled run will retry.')
     for t in tick.values():                       # a dropped ticker may be missing as a column altogether
         if t not in close.columns:
             close[t] = np.nan
