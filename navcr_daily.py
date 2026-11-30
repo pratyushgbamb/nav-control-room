@@ -351,7 +351,7 @@ def run(inject=0):
     if miss:
         sys.exit(f'Yahoo still has no close for {miss} on {d} after 3 retries; the 20:15 run will try again.')
     gap = (D - pd.Timestamp(last)).days
-      manual = load_manual_ca()
+    manual = load_manual_ca()
 
     funds = [f['Fund_ID'] for f in state['funds']]
     bps = {f['Fund_ID']: int(f['Mgmt_Fee_bps_PA']) for f in state['funds']}
