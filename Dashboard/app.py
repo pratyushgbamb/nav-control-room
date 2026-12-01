@@ -382,6 +382,23 @@ def reviewer_map():
 def role_of(u):
     return reviewer_map().get(u["email"], {}).get("role") if u else None
 
+def access_gate():
+    """Nothing is shown until the user is signed in and registered for this environment."""
+    if not auth_configured():
+        st.error("Sign-in is not configured, so access is disabled.")
+        st.stop()
+    u = me()
+    if u is None:
+        st.markdown('<div class="brand"><div class="bl"><span class="logo">◆</span><div><div class="bt">NAV Control Room</div>'
+                    '<div class="bs">Restricted: authorised users only</div></div></div></div>', unsafe_allow_html=True)
+        st.info("Please sign in with your registered Google account to continue.")
+        st.button("🔐 Sign in with Google", on_click=st.login)
+        st.stop()
+    if not role_of(u):
+        st.warning(f"{u['email']} is not authorised for {ENV.get('label', env_key)}. "
+                   "Ask the administrator to add you to the Reviewers list.")
+        st.button("Sign out", on_click=st.logout)
+        st.stop()
 
 def who(email):
     e = str(email or "").strip().lower()
@@ -455,6 +472,8 @@ with st.sidebar:
         st.markdown(f"**{u['name'] or u['email']}**  \n" + (chip(role, "#2563eb") if role else chip("NOT REGISTERED", "#dc2626")),
                     unsafe_allow_html=True)
         st.button("Sign out", on_click=st.logout, use_container_width=True)
+access_gate()
+with st.sidebar:
     nav_all = T("NAV_Runs")
     if nav_all.empty:
         st.warning("NAV_Runs is empty for this environment.")
@@ -613,6 +632,9 @@ def maker_form(c, rules, ai):
         return
     if not role:
         st.warning("Your account is not registered in the Reviewers tab.")
+        return
+    if role not in ("ACCOUNTANT", "SENIOR"):
+        st.info("View-only access: decisions need an ACCOUNTANT or SENIOR role.")
         return
     if status == "ESCALATED" and role != "SENIOR":
         st.info("This case was escalated: only a SENIOR can act as maker.")
@@ -944,7 +966,7 @@ def top_bar(day, exc, cday):
 
 def operate_panel():
     u = me()
-    can = bool(u and role_of(u))
+    can = role_of(u) in ("ACCOUNTANT", "SENIOR")
     if ENV_MODE == "live":
         n_inj = st.number_input("Demo errors to plant (private answer key)", min_value=0, max_value=3, value=0, step=1)
         if st.button("⚡ Fetch & process latest trading day", type="primary", disabled=not can, use_container_width=True):
