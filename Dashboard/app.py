@@ -174,7 +174,7 @@ def _serial_ts(v):
     return str(v)
 
 
-@st.cache_data(ttl=30, show_spinner=False)
+@st.cache_data(ttl=120, show_spinner=False)
 def load_tab(sheet_id, tab, key_col):
     try:
         if _has_sa():
@@ -209,6 +209,15 @@ def load_tab(sheet_id, tab, key_col):
 
 def T(tab):
     df = load_tab(ENV["sheet_id"], tab, TABS[tab])
+    good_key = f"_lastgood_{env_key}_{tab}"
+    if df is None or df.empty:
+        if tab == "Reviewers":
+            load_tab.clear()                      # don't keep an empty Reviewers list cached
+        prev = st.session_state.get(good_key)
+        if prev is not None and not prev.empty:
+            df = prev                             # transient read failure: keep the last good copy
+    else:
+        st.session_state[good_key] = df
     if SHOW_ADMIN or df.empty:
         return df
     if tab == "Cases" and "Root_Rule_ID" in df:
@@ -492,6 +501,8 @@ with st.sidebar:
         st.time_input("Simulated time (IST)", value=_dt.time(21, 47), step=60, key="demo_time")
     if st.button("🔄 Refresh data", use_container_width=True):
         st.cache_data.clear()
+        for k in [k for k in st.session_state if k.startswith("_lastgood_")]:
+            del st.session_state[k]
         st.rerun()
     st.caption(f"Data refreshed at most every 30 s · {datetime.now(IST):%d %b %Y %H:%M} IST")
     st.markdown(f"[Open the Sheet](https://docs.google.com/spreadsheets/d/{ENV['sheet_id']}/edit)")
