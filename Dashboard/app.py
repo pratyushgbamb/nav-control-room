@@ -958,9 +958,9 @@ def gauge(ok, n):
 
 def top_bar(day, exc, cday):
     now = datetime.now(IST)
-    dl_v, dl_s = deadline_info()
-    dl_html = f'<b>⏱ {dl_v}</b> <span style="opacity:.75">{dl_s}</span>'
     env_col = "#16a34a" if ENV_MODE == "live" else "#7c3aed"
+    dl_v, dl_s = deadline_info()
+    dl = f'⏱ {dl_v} <span style="opacity:.75;font-weight:400">{dl_s}</span>'
     st.markdown(f'<div class="topbar">{chip(ENV.get("label", env_key).upper(), env_col)}<b>NAV date {SEL_DATE}</b>'
                 f'<span class="dl">{dl}</span><span class="small">updated {now:%H:%M:%S} IST</span></div>', unsafe_allow_html=True)
 
