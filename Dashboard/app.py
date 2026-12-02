@@ -850,14 +850,18 @@ MATRIX_SCALE = [[0.0, "#15803d"], [0.25, "#15803d"], [0.25, "#1d4ed8"], [0.5, "#
 
 
 def style(fig, height=320, title=None, **kw):
+    has_legend = any(getattr(t, "showlegend", None) is not False and getattr(t, "name", None) for t in fig.data) and len(fig.data) > 1
+    top = (40 if title else 12) + (34 if has_legend else 0)
     fig.update_layout(
-        template="plotly_white", height=height, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#ffffff",
+        template="plotly_white", height=height + (top - 16), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#ffffff",
         font=dict(family="Inter, Segoe UI, sans-serif", size=12, color="#0f172a"),
-        margin=dict(l=10, r=10, t=48 if title else 16, b=10),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0, bgcolor="rgba(0,0,0,0)"),
+        margin=dict(l=10, r=10, t=top, b=10),
+        legend=dict(orientation="h", x=0, xanchor="left", y=1.0, yanchor="bottom", bgcolor="rgba(0,0,0,0)",
+                    font=dict(size=11)),
         hoverlabel=dict(bgcolor="#ffffff", font_color="#0f172a"))
     if title:
-        fig.update_layout(title=dict(text=title, x=0, xanchor="left", font=dict(size=14, color="#0f172a")))
+        fig.update_layout(title=dict(text=f"<b>{title}</b>", x=0, xanchor="left", y=1, yref="container", yanchor="top",
+                                     pad=dict(t=10, l=4), font=dict(size=14, color="#0f172a")))
     fig.update_xaxes(gridcolor="#e2e8f0", zerolinecolor="#cbd5e1", linecolor="#cbd5e1")
     fig.update_yaxes(gridcolor="#e2e8f0", zerolinecolor="#cbd5e1", linecolor="#cbd5e1")
     return fig
@@ -1441,7 +1445,7 @@ def page_quality():
     role = cal.get("Day_Role", pd.Series("", index=cal.index)) if not cal.empty else pd.Series(dtype=str)
     test = sorted(d for d in cal.loc[role == "TEST", "Date"] if d in set(dates)) if not cal.empty else []
     default = (test[0], test[-1]) if test else (dates[0], dates[-1])
-    c1, c2 = st.columns([6, 4])
+    c1, c2 = st.columns([2, 3])
     d0, d1 = c1.select_slider("Period", options=dates, value=default, key="dq_period")
     view = c2.segmented_control("View", DQ_VIEWS, default=DQ_VIEWS[0], key="dq_view") or DQ_VIEWS[0]
     tol = cfg_value("PRICE_VAR_TOL_BPS", 30.0)
