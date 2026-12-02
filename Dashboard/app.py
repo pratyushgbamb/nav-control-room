@@ -122,6 +122,10 @@ table.xt {width:100%; border-collapse:collapse; font-size:.88rem;}
 table.xt th {text-align:left; font-size:.7rem; text-transform:uppercase; letter-spacing:.05em; opacity:.7; padding:6px 8px;
              border-bottom:1px solid rgba(127,127,127,.3);}
 table.xt td {padding:8px; border-bottom:1px solid rgba(127,127,127,.15);}
+[data-testid="stHorizontalBlock"]:has([data-testid="stPlotlyChart"]) {flex-direction: column !important; gap: .75rem;}
+[data-testid="stHorizontalBlock"]:has([data-testid="stPlotlyChart"]) > [data-testid="stColumn"],
+[data-testid="stHorizontalBlock"]:has([data-testid="stPlotlyChart"]) > [data-testid="column"] {
+  width: 100% !important; min-width: 100% !important; flex: 1 1 100% !important;}
 </style>
 """, unsafe_allow_html=True)
 
@@ -845,11 +849,17 @@ MATRIX_SCALE = [[0.0, "#15803d"], [0.25, "#15803d"], [0.25, "#1d4ed8"], [0.5, "#
                 [0.5, "#b45309"], [0.75, "#b45309"], [0.75, "#b91c1c"], [1.0, "#b91c1c"]]
 
 
-def style(fig, height, title=None):
-    fig.update_layout(height=height, margin=dict(l=8, r=8, t=34 if title else 8, b=8), font=dict(size=11),
-                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", legend=dict(orientation="h", y=-0.18))
+def style(fig, height=320, title=None, **kw):
+    fig.update_layout(
+        template="plotly_white", height=height, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#ffffff",
+        font=dict(family="Inter, Segoe UI, sans-serif", size=12, color="#0f172a"),
+        margin=dict(l=10, r=10, t=48 if title else 16, b=10),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0, bgcolor="rgba(0,0,0,0)"),
+        hoverlabel=dict(bgcolor="#ffffff", font_color="#0f172a"))
     if title:
-        fig.update_layout(title=dict(text=title, font=dict(size=13), x=0.01))
+        fig.update_layout(title=dict(text=title, x=0, xanchor="left", font=dict(size=14, color="#0f172a")))
+    fig.update_xaxes(gridcolor="#e2e8f0", zerolinecolor="#cbd5e1", linecolor="#cbd5e1")
+    fig.update_yaxes(gridcolor="#e2e8f0", zerolinecolor="#cbd5e1", linecolor="#cbd5e1")
     return fig
 
 
@@ -1172,7 +1182,7 @@ def page_cases():
     if fund != "All" and not q.empty:
         q = q[q["Fund_IDs"].astype(str).str.split(",").apply(lambda x: fund in x)]
     st.markdown('<div style="height:14px"></div>', unsafe_allow_html=True)
-    left, right = st.columns([4, 6])
+    left, right = st.container(), st.container()
     sel_id = None
     with left:
         st.markdown(f"**Queue** · {len(q)} case(s)")
