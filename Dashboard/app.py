@@ -24,6 +24,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import requests
 import streamlit as st
+import datetime as _dt
 
 st.set_page_config(page_title="NAV Control Room", page_icon="🏦", layout="wide")
 
@@ -482,6 +483,9 @@ with st.sidebar:
         frozen = nav_all[nav_all.get("Expected_Frozen_At", pd.Series("", index=nav_all.index)).astype(str).str.strip() != ""]
         dates = sorted((frozen if not frozen.empty else nav_all)["Date"].dropna().unique(), reverse=True)
     SEL_DATE = st.selectbox("Valuation date", dates, index=0, key=f"date_{env_key}") if dates else ""
+    with st.expander("🎬 Demo clock"):
+        st.toggle("Simulate the evening of the valuation date", key="demo_clock")
+        st.time_input("Simulated time (IST)", value=_dt.time(21, 47), step=60, key="demo_time")
     if st.button("🔄 Refresh data", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
@@ -954,11 +958,8 @@ def gauge(ok, n):
 
 def top_bar(day, exc, cday):
     now = datetime.now(IST)
-    if SEL_DATE == now.strftime("%Y-%m-%d"):
-        secs = (now.replace(hour=23, minute=0, second=0, microsecond=0) - now).total_seconds()
-        dl = f"⏱ {int(secs // 3600)}h {int(secs % 3600 // 60)}m to the 11:00 PM NAV deadline" if secs > 0 else "⚠ Past the 11:00 PM NAV deadline"
-    else:
-        dl = "Historical valuation date"
+    dl_v, dl_s = deadline_info()
+    dl_html = f'<b>⏱ {dl_v}</b> <span style="opacity:.75">{dl_s}</span>'
     env_col = "#16a34a" if ENV_MODE == "live" else "#7c3aed"
     st.markdown(f'<div class="topbar">{chip(ENV.get("label", env_key).upper(), env_col)}<b>NAV date {SEL_DATE}</b>'
                 f'<span class="dl">{dl}</span><span class="small">updated {now:%H:%M:%S} IST</span></div>', unsafe_allow_html=True)
@@ -1725,6 +1726,21 @@ def page_corporate_actions():
                                             "Ratio_New": "New", "Ratio_Old": "Old", "DPS_Rs": "Dividend ₹/share"}),
                          hide_index=True, use_container_width=True)
 
+def deadline_info():
+    """Countdown to the 11:00 PM NAV deadline: real time, or a clearly labelled demo clock."""
+    if st.session_state.get("demo_clock") and SEL_DATE:
+        t = st.session_state.get("demo_time") or _dt.time(21, 47)
+        d = pd.Timestamp(SEL_DATE).date()
+        now_n, sub_tail = _dt.datetime.combine(d, t), f"simulated evening of {SEL_DATE} · {t:%H:%M} IST"
+    else:
+        now_n = datetime.now(IST).replace(tzinfo=None)
+        today = now_n.strftime("%Y-%m-%d")
+        sub_tail = "today" if SEL_DATE == today else f"today · viewing {SEL_DATE}"
+    secs = (_dt.datetime.combine(now_n.date(), _dt.time(23, 0)) - now_n).total_seconds()
+    if secs <= 0:
+        return "Passed", f"11:00 PM deadline · {sub_tail}"
+    return f"{int(secs // 3600)}h {int(secs % 3600 // 60):02d}m", f"to the 11:00 PM deadline · {sub_tail}"
+
 # ---------------------------------------------------------------------------- branding + executive summary
 def brand_header():
     u = me()
@@ -1733,7 +1749,9 @@ def brand_header():
     st.markdown(
         f'<div class="brand"><div class="bl"><span class="logo">◆</span><div>'
         f'<div class="bt">NAV Control Room</div><div class="bs">Daily NAV assurance · a correct NAV, on time, every day</div></div></div>'
-        f'<div class="br">{chip(ENV.get("label", env_key), env_col)}<span>NAV date <b>{SEL_DATE or "—"}</b></span>'
+        f'<div class="br">{chip(ENV.get("label", env_key), env_col)}'
+        + (chip(f"DEMO CLOCK {st.session_state.get('demo_time', _dt.time(21, 47)):%H:%M}", "#d97706") if st.session_state.get("demo_clock") else "")
+        + f'<span>NAV date <b>{SEL_DATE or "—"}</b></span>'
         f'<span>👤 {who_txt}</span></div></div>', unsafe_allow_html=True)
 
 
@@ -1764,12 +1782,7 @@ def page_executive():
     pending = int((cday["Status"] == "PENDING_CHECK").sum()) if not cday.empty else 0
     closed = int((exc["Status"] == "CLOSED").sum()) if not exc.empty else 0
 
-    now = datetime.now(IST)
-    if SEL_DATE == now.strftime("%Y-%m-%d"):
-        secs = (now.replace(hour=23, minute=0, second=0, microsecond=0) - now).total_seconds()
-        dl, dl_sub = (f"{int(secs // 3600)}h {int(secs % 3600 // 60)}m", "to the 11:00 PM deadline") if secs > 0 else ("Passed", "11:00 PM deadline")
-    else:
-        dl, dl_sub = "—", "historical date"
+    dl, dl_sub = deadline_info()
 
     if published == len(day):
         msg, col = f"All {len(day)} funds published.", "#16a34a"
