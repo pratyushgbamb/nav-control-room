@@ -2183,6 +2183,15 @@ def render_meta(meta):
         st.caption(f"Web search requested: {meta.get('web_requested')} · web search worked: {not meta.get('web_failed')} · "
                    f"securities under review mentioned: {meta.get('under_review') or 'none'} · "
                    f"market quotes fetched: {meta.get('quotes') or 'none'}")
+    k = abs(hash(meta["text"])) % 10**9
+    d1, d2 = st.columns(2)
+    d1.download_button("⬇ Download answer (.md)", data=meta["text"] + "\n\n---\n" + ASSIST_DISCLAIMER,
+                       file_name=f"ask_the_desk_{SEL_DATE}.md", mime="text/markdown", key=f"dla_{k}",
+                       use_container_width=True)
+    if meta.get("data_pack"):
+        d2.download_button("⬇ Download data used (.json)", data=meta["data_pack"],
+                           file_name=f"ask_the_desk_data_{SEL_DATE}.json", mime="application/json", key=f"dld_{k}",
+                           use_container_width=True)
     st.caption(ASSIST_DISCLAIMER)
 
 def page_assistant():
@@ -2219,6 +2228,7 @@ def page_assistant():
                 meta = gemini_chat(hist, ctx, use_web)
                 meta["under_review"] = [s for s in ctx.get("securities_with_open_issues_today", []) if s in meta["text"]]
                 meta["quotes"] = ctx.get("external_market_quotes", {})
+                meta["data_pack"] = json.dumps(ctx, default=str, indent=2)
             st.markdown(pretty_answer(meta["text"]))
             render_meta(meta)
         hist.append({"role": "assistant", "content": meta["text"], "meta": meta})
